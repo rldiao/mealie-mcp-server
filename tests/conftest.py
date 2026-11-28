@@ -164,6 +164,8 @@ class FakeFetcher(MealieFetcher):
                 "description": "old",
                 **({"slug": "existing"} if resource_url == "/api/organizers/tools" else {}),
             }
+        if method == "GET" and url == "/api/households/self":
+            return {"id": "household-1", "name": "Family", "slug": "family"}
         if method == "GET" and resource_url == "/api/organizers/categories":
             item_id = url.rsplit("/", 1)[-1]
             return {"id": item_id, "name": "Category", "slug": "category"}
