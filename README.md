@@ -264,10 +264,10 @@ See [Usage Examples](USAGE_EXAMPLES.md) for detailed workflows and troubleshooti
 
 ### Kitchen Tools (5 operations)
 
-- `get_tools` - List/search recipe tools (includes `householdsWithTool`)
-- `create_tool` - Create a new tool
+- `get_tools` - List/search recipe tools, each with `onHand` for the current household (and `householdsWithTool`, the household slugs that have it)
+- `create_tool` - Create a new tool, optionally marked on hand (`on_hand`)
 - `get_tool` - Get by exactly one of `tool_id` or `tool_slug`
-- `update_tool` - Update tool
+- `update_tool` - Rename a tool and/or mark it on hand or not (`on_hand`) for the current household
 - `delete_tool` - Delete tool
 
 ### Parser Tools (1 operation)

@@ -50,7 +50,8 @@ def test_mixin_forwards_search_and_filter(fetcher, organizer):
 @pytest.mark.parametrize("plural", ["foods", "units", "tools"])
 async def test_search_argument_is_forwarded(invoke, fetcher, plural):
     await invoke(f"get_{plural}", search="synthetic-search")
-    assert fetcher.last("GET")["params"] == {"search": "synthetic-search"}
+    # tools also read the household afterwards (for onHand), so match the list URL
+    assert fetcher.last("GET", plural)["params"] == {"search": "synthetic-search"}
 
 
 async def test_create(invoke, fetcher, organizer):
@@ -63,9 +64,10 @@ async def test_create(invoke, fetcher, organizer):
 async def test_get_by_id(invoke, fetcher, organizer):
     singular, _, endpoint = organizer
     result = await invoke(f"get_{singular}", **{f"{singular}_id": "record-1"})
-    assert fetcher.last("GET")["url"] == f"{endpoint}/record-1"
+    assert fetcher.last("GET", endpoint)["url"] == f"{endpoint}/record-1"
     assert result["id"] == "record-1"
-    assert len(fetcher.requests) == 1
+    # tools add one household read after the lookup, to report onHand
+    assert len(fetcher.requests) == (2 if singular == "tool" else 1)
 
 
 async def test_update_preserves_resource_specific_request_flow(
@@ -82,7 +84,9 @@ async def test_update_preserves_resource_specific_request_flow(
         assert [request["method"] for request in fetcher.requests] == ["PUT"]
         assert put["json"] == {"name": "Renamed"}
     else:
-        assert [request["method"] for request in fetcher.requests] == ["GET", "PUT"]
+        # tools end with one household read, to report onHand
+        trailing = ["GET"] if singular == "tool" else []
+        assert [request["method"] for request in fetcher.requests] == ["GET", "PUT", *trailing]
         assert put["json"]["id"] == "record-1"
         assert put["json"]["description"] == "old"
 
@@ -105,9 +109,11 @@ async def test_slug_lookup(invoke, fetcher, singular, plural, endpoint):
     result = await invoke(
         f"get_{singular}", **{f"{singular}_slug": "synthetic-slug"}
     )
-    assert fetcher.last("GET")["url"] == url
+    assert fetcher.last("GET", endpoint)["url"] == url
+    if singular == "tool":
+        assert result.pop("onHand") is False
     assert result == fetcher.responses["GET", url]
-    assert len(fetcher.requests) == 1
+    assert len(fetcher.requests) == (2 if singular == "tool" else 1)
 
 
 @pytest.mark.parametrize("plural", ["categories", "tags"])
@@ -177,9 +183,11 @@ async def test_lookup_allows_explicit_null_alternative(
     arguments = {f"{singular}_id": None, f"{singular}_slug": None}
     arguments[f"{singular}_{identifier}"] = "record-1"
     result = await invoke(f"get_{singular}", **arguments)
+    if singular == "tool":
+        assert result.pop("onHand") is False
     assert result == fetcher.responses["GET", url]
-    assert fetcher.last("GET")["url"] == url
-    assert len(fetcher.requests) == 1
+    assert fetcher.last("GET", endpoint)["url"] == url
+    assert len(fetcher.requests) == (2 if singular == "tool" else 1)
 
 
 @pytest.mark.parametrize("singular", ["category", "tag", "tool"])
@@ -397,6 +405,7 @@ async def test_registered_schemas_remain_explicit(server, organizer):
     extra_fields = {
         "food": {"plural_name", "description", "extras", "label_id"},
         "unit": {"abbreviation", "plural_name", "description"},
+        "tool": {"on_hand"},
     }.get(singular, set())
     expected = {
         f"get_{plural}": (
@@ -434,4 +443,7 @@ async def test_lookup_descriptions_match_resource_contracts(server):
     tools = {tool.name: tool for tool in await mcp.list_tools()}
     assert "associated recipes" not in tools["get_category"].description
     assert "ID, slug, and name" in tools["get_category"].description
-    assert "only if its ID appears" in tools["get_tools"].description
+    # householdsWithTool holds household slugs (Mealie ignores IDs); onHand is derived
+    assert "only if its ID appears" not in tools["get_tools"].description
+    assert "slugs" in tools["get_tools"].description
+    assert "onHand" in tools["get_tools"].description

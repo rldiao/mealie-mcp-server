@@ -21,8 +21,8 @@ class ToolsMixin:
     ) -> Dict[str, Any]:
         """List the household's recipe tools (optionally filtered by search term).
 
-        Each tool includes ``householdsWithTool``, a list of household IDs.
-        Ownership requires membership of the relevant household ID in that list.
+        Each tool includes ``householdsWithTool``, the slugs of the households
+        that have the tool on hand.
 
         Args:
             search: Search term to filter tools by name
@@ -44,19 +44,25 @@ class ToolsMixin:
         logger.info({"message": "Retrieving tools"})
         return self._handle_request("GET", "/api/organizers/tools", params=params)
 
-    def create_tool(self, name: str) -> Dict[str, Any]:
+    def create_tool(self, name: str, on_hand: Optional[bool] = None) -> Dict[str, Any]:
         """Create a new recipe tool.
 
         Args:
             name: Name of the tool (e.g. "Kochtopf", "Backofen")
+            on_hand: Mark the tool as on hand for the current household
+                (None or False leaves it off)
 
         Returns:
             JSON response containing the created tool
         """
         if not name:
             raise ValueError("Tool name cannot be empty")
+        if on_hand is not None and type(on_hand) is not bool:
+            raise ValueError("on_hand must be true or false")
 
-        payload = {"name": name}
+        payload: Dict[str, Any] = {"name": name}
+        if on_hand:
+            payload["householdsWithTool"] = [self.current_household_slug()]
 
         logger.info({"message": "Creating tool"})
         return self._handle_request("POST", "/api/organizers/tools", json=payload)
@@ -93,7 +99,12 @@ class ToolsMixin:
         logger.info({"message": "Retrieving tool by slug"})
         return self._handle_request("GET", f"/api/organizers/tools/slug/{tool_slug}")
 
-    def update_tool(self, tool_id: str, tool_data: Dict[str, Any]) -> Dict[str, Any]:
+    def update_tool(
+        self,
+        tool_id: str,
+        tool_data: Dict[str, Any],
+        on_hand: Optional[bool] = None,
+    ) -> Dict[str, Any]:
         """Update a specific tool.
 
         Mealie's PUT replaces the whole record, so we fetch the existing tool
@@ -104,6 +115,9 @@ class ToolsMixin:
         Args:
             tool_id: The UUID of the tool to update
             tool_data: Dictionary containing the tool properties to update
+            on_hand: When set, add (True) or remove (False) the current
+                household's slug in ``householdsWithTool``; other households'
+                entries are kept
 
         Returns:
             JSON response containing the updated tool
@@ -111,10 +125,23 @@ class ToolsMixin:
         tool_id = path_segment(tool_id)
         if not tool_id:
             raise ValueError("Tool ID cannot be empty")
-        if not tool_data:
+        if on_hand is not None and type(on_hand) is not bool:
+            raise ValueError("on_hand must be true or false")
+        if not tool_data and on_hand is None:
             raise ValueError("Tool data cannot be empty")
 
+        tool_data = dict(tool_data or {})
+        household_slug = self.current_household_slug() if on_hand is not None else None
         existing = self.get_tool(tool_id)
+        if household_slug is not None:
+            current = existing.get("householdsWithTool") if isinstance(existing, dict) else None
+            current = current or []
+            if not isinstance(current, list) or not all(isinstance(h, str) for h in current):
+                raise ValueError("Mealie returned an invalid householdsWithTool list")
+            households = [h for h in current if h != household_slug]
+            if on_hand:
+                households.append(household_slug)
+            tool_data["householdsWithTool"] = households
         merged = merge_replacement_record(
             existing, tool_data, required_fields=("id", "name", "slug")
         )
