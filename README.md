@@ -200,7 +200,9 @@ See [Usage Examples](USAGE_EXAMPLES.md) for detailed workflows and troubleshooti
   ingredients, instructions, metadata, nutrition, display settings, and notes
 - `import_recipe_from_url` - Import a recipe from a web page
 - `update_recipe` - Update content or metadata, including nutrition, display
-  settings, and notes; omitted fields are preserved, and empty lists clear content
+  settings, and notes; omitted fields are preserved, and empty lists clear content.
+  Steps resent with their id keep omitted links and timers; ingredient changes
+  that would strand a step's links are refused
 - `add_recipe_note` - Append one note to a recipe, keeping its existing notes
 - `duplicate_recipe` - Clone a recipe
 - `mark_recipe_last_made` - Update last made timestamp
@@ -455,6 +457,39 @@ add_recipe_note(slug="...", title="Storage", text="Keeps 4 days refrigerated.")
 ```
 
 Mealie requires a note title but accepts an empty one; `title` defaults to `""`.
+
+### Sections, Step Headings, and Editing Steps
+
+Sections group ingredients or steps under a heading (Mealie's "Add Section").
+Set `title` on the **first** item of each section only; the section runs until
+the next item with a title. Ingredient and step sections are separate lists, so
+give matching sections the same name. A step's `summary` is a different thing:
+a per-step heading shown in place of "Step N".
+
+```python
+create_recipe(
+    name="Pasta",
+    ingredients=[
+        {"title": "Sauce", "note": "2 cans tomatoes"}, "1 onion",
+        {"title": "Pasta", "note": "500 g spaghetti"},
+    ],
+    instructions=[
+        {"title": "Sauce", "text": "Soften the onion."}, "Add the tomatoes.",
+        {"title": "Pasta", "text": "Boil the spaghetti.", "durationSeconds": 600},
+    ],
+)
+```
+
+`update_recipe(instructions=[...])` replaces the step list. A step that carries
+its `id` from `get_recipe` keeps its current `title`, `summary`, ingredient
+links, and timer for any of those fields it omits, so adding a section only
+needs the id, text, and new title. Pass `""`, `[]`, or `null` to clear a field.
+Strings and steps without a current id are new steps.
+
+When replacing ingredients, keep each one's `referenceId`. `update_recipe`
+refuses, without changing anything, an update that would leave a step linked to
+an ingredient no longer in the list; to unlink on purpose, change those steps'
+`ingredientReferences` in the same call.
 
 ### Parsing Ingredients in Bulk
 
