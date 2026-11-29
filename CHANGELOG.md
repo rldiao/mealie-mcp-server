@@ -28,6 +28,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `update_recipe` keeps a step's current `title`, `summary`,
+  `ingredientReferences`, `noteReferences`, and `durationSeconds` when the step
+  is resent with its `id` from `get_recipe` and omits that field. Previously,
+  resending a step to add a section heading silently dropped its ingredient
+  links and timer. Pass `""`, `[]`, or `null` to clear a field; strings and
+  steps without a current id are still new steps.
+- `update_recipe` refuses an update that would leave a step linked to an
+  ingredient no longer in the recipe (for example, ingredients resent as plain
+  strings without their `referenceId`) and names the affected steps. Nothing is
+  written. Links that were already broken do not block other edits.
+- Tool descriptions explain sections: `title` goes on the first ingredient or
+  step of a section only, ingredient and step sections should share names, and
+  a step's `summary` is a per-step heading, not a section.
 - Instruction steps accept `durationSeconds`, Mealie's per-step timer (added in
   Mealie 3.30). `create_recipe` and `update_recipe` forward it, and recipe reads
   include it. Previously a step timer was dropped whenever `update_recipe`

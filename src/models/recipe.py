@@ -237,7 +237,9 @@ class RecipeIngredientInput(BaseModel):
     A plain string is stored as a text note. Call parse_ingredients explicitly
     and reuse its structured quantity/unit/food objects for scalable amounts.
     Lists replace the whole collection: copy originalText, referencedRecipe and
-    substitutions from get_recipe unchanged; omitted fields are lost.
+    substitutions from get_recipe unchanged; omitted fields are lost. Keep each
+    ingredient's referenceId too: update_recipe refuses a list that would leave
+    a step linked to an ingredient that is no longer there.
     """
 
     originalText: Optional[str] = None
@@ -278,16 +280,24 @@ class RecipeIngredientInput(BaseModel):
         description='Free-text qualifier shown after the food, e.g. "Basmati".',
     )
     title: Optional[str] = Field(
-        default=None, description="Section heading rendered above this ingredient."
+        default=None,
+        description=(
+            "Section heading (Mealie's 'Add Section'), shown above this "
+            "ingredient. Set it on the first ingredient of a section only: the "
+            "section runs until the next ingredient with a title. Reuse the "
+            "name of the matching step section, e.g. 'Sauce'."
+        ),
     )
 
 
 class RecipeInstructionInput(BaseModel):
     """Structured preparation step accepted by the create/update recipe tools.
 
-    Pass a plain string instead of this object for a step that has no title
-    and no ingredient links. Copy id and noteReferences from get_recipe to
-    preserve existing step and note links when replacing the collection.
+    Pass a plain string instead of this object for a new step with no section
+    title, ingredient links or timer. When update_recipe replaces the steps, a
+    step object carrying its id from get_recipe keeps its current title,
+    summary, ingredientReferences, noteReferences and durationSeconds for each
+    of those fields it omits; pass "", [] or null to clear one.
     """
 
     id: Optional[str] = None
@@ -297,16 +307,18 @@ class RecipeInstructionInput(BaseModel):
     title: Optional[str] = Field(
         default=None,
         description=(
-            "Section heading rendered as a separate banner above this step. "
-            "It does not replace the 'Step N' label, which stays below it. "
-            "Use summary for a plain per-step heading."
+            "Section heading (Mealie's 'Add Section'), shown as a banner above "
+            "this step; the 'Step N' label stays below it. Set it on the first "
+            "step of a section only: the section runs until the next step with "
+            "a title. Not a per-step heading: use summary for that."
         ),
     )
     summary: Optional[str] = Field(
         default=None,
         description=(
-            "Short heading shown in place of the 'Step N' label on this step. "
-            "Mealie only renders the step number when this is empty."
+            "Per-step heading shown in place of this step's 'Step N' label. "
+            "Not a section: use title for that. Mealie only renders the step "
+            "number when this is empty."
         ),
     )
     ingredientReferences: Optional[List[IngredientReference]] = Field(
@@ -315,7 +327,9 @@ class RecipeInstructionInput(BaseModel):
             "referenceIds of the ingredients used in this step; must match the "
             "referenceId set on those ingredients (Mealie requires UUID v4 here; "
             "non-v4 values are converted to a stable UUID v4 server-side). "
-            "Enables Mealie's cook-mode highlighting."
+            "Enables Mealie's cook-mode highlighting. On update_recipe, a step "
+            "that keeps its id keeps its links when this is omitted; pass [] "
+            "to remove them."
         ),
     )
     durationSeconds: Optional[int] = Field(
@@ -324,9 +338,9 @@ class RecipeInstructionInput(BaseModel):
         le=2147483647,
         description=(
             "Timer for this step in whole seconds, e.g. 900 for 15 minutes. "
-            "Requires Mealie 3.30 or later. Instruction lists replace the whole "
-            "collection, so copy durationSeconds from get_recipe to keep an "
-            "existing step timer."
+            "Requires Mealie 3.30 or later. On update_recipe, a step that keeps "
+            "its id from get_recipe keeps its timer when this is omitted; pass "
+            "null to clear it."
         ),
     )
 

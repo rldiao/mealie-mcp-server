@@ -108,6 +108,108 @@ def _normalize_references(
                 ref.referenceId = _coerce_reference_id(ref.referenceId)
 
 
+# Step fields an update keeps when a step sent with its existing id omits
+# them, and the value that clears each one when the caller passes null.
+_STEP_CLEAR_VALUES: Dict[str, Any] = {
+    "title": "",
+    "summary": "",
+    "ingredientReferences": [],
+    "noteReferences": [],
+    "durationSeconds": None,
+}
+
+
+def _explicit_step_clears(
+    instruction: Union[str, RecipeInstructionInput, Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Map step fields the caller set to null onto the value that clears them.
+
+    Serialization drops None, which would make an explicit null look omitted;
+    on update an omitted field keeps its current value instead of clearing.
+    """
+    if isinstance(instruction, RecipeInstructionInput):
+        provided = {
+            field: getattr(instruction, field) for field in instruction.model_fields_set
+        }
+    elif isinstance(instruction, dict):
+        provided = instruction
+    else:
+        return {}
+    return {
+        field: deepcopy(cleared)
+        for field, cleared in _STEP_CLEAR_VALUES.items()
+        if field in provided and provided[field] is None
+    }
+
+
+def _keep_omitted_step_fields(
+    current_steps: Any, new_steps: List[Dict[str, Any]]
+) -> None:
+    """Carry current values into steps that keep their id but omit a field.
+
+    Instruction lists replace the whole collection, so without this a step
+    resent with only its id, text and a new section title would silently lose
+    its ingredient links and timer.
+    """
+    existing_by_id = {
+        step["id"]: step
+        for step in current_steps or []
+        if isinstance(step, dict) and step.get("id")
+    }
+    for step in new_steps:
+        existing = existing_by_id.get(step.get("id"))
+        if existing is None:
+            continue
+        for field in _STEP_CLEAR_VALUES:
+            if field not in step and field in existing:
+                step[field] = deepcopy(existing[field])
+
+
+def _unlinked_step_references(recipe: Dict[str, Any]) -> Dict[int, set]:
+    """Map 1-based step numbers to links naming no ingredient in the recipe."""
+    ingredient_ids = {
+        ingredient.get("referenceId")
+        for ingredient in recipe.get("recipeIngredient") or []
+        if isinstance(ingredient, dict) and ingredient.get("referenceId")
+    }
+    unlinked: Dict[int, set] = {}
+    for number, step in enumerate(recipe.get("recipeInstructions") or [], start=1):
+        if not isinstance(step, dict):
+            continue
+        missing = {
+            ref.get("referenceId")
+            for ref in step.get("ingredientReferences") or []
+            if isinstance(ref, dict) and ref.get("referenceId")
+        } - ingredient_ids
+        if missing:
+            unlinked[number] = missing
+    return unlinked
+
+
+def _reject_broken_step_links(
+    current: Dict[str, Any], updated: Dict[str, Any]
+) -> None:
+    """Refuse an update that would leave steps linked to missing ingredients.
+
+    Links that were already broken before the update are ignored, so an
+    unrelated edit is never blocked by existing data.
+    """
+    already_broken = set().union(*_unlinked_step_references(current).values())
+    broken = [
+        number
+        for number, missing in _unlinked_step_references(updated).items()
+        if missing - already_broken
+    ]
+    if broken:
+        steps = ", ".join(str(number) for number in broken)
+        raise ValueError(
+            f"Nothing was changed: step(s) {steps} would link to ingredients that "
+            "are not in the ingredient list. Keep each ingredient's referenceId "
+            "from get_recipe, or change those steps' ingredientReferences in the "
+            "same call."
+        )
+
+
 def _require_text(value: str, label: str) -> None:
     if not value.strip():
         raise ValueError(f"{label} cannot be empty")
@@ -164,7 +266,11 @@ def _recipe_changes(
         ]
     if instructions is not None:
         changes["recipeInstructions"] = [
-            i.model_dump(exclude_none=True, exclude_unset=True) for i in built_instructions
+            {
+                **built.model_dump(exclude_none=True, exclude_unset=True),
+                **_explicit_step_clears(raw),
+            }
+            for raw, built in zip(instructions, built_instructions)
         ]
     if tags is not None:
         changes["tags"] = [_organizer_payload(t) for t in tags]
@@ -401,6 +507,13 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
           cook-mode highlights, and durationSeconds for a step timer
           (Mealie 3.30+).
 
+        Sections group ingredients or steps under a heading (Mealie's "Add
+        Section"): set title on the first item of each section only, and the
+        section runs until the next item with a title, so that first item must
+        be an object rather than a string. Ingredient and step sections are
+        separate; give matching ones the same name, e.g. "Sauce" ingredients and
+        "Sauce" steps. A step's summary is a per-step heading, not a section.
+
         Args:
             name: The name of the new recipe.
             description: Recipe description.
@@ -479,6 +592,19 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         use PATCH. Setting total_time, prep_time, or perform_time clears the
         corresponding structured duration in Mealie 3.29 and later.
 
+        Editing steps: the instruction list replaces the old one, so pass every
+        step to keep, in order. A step object carrying its id from get_recipe
+        keeps its current title, summary, ingredient links and timer for each
+        of those fields it omits, so adding a section heading only needs
+        {"id", "text", "title"}; pass "", [] or null to clear one. Strings and
+        steps without a current id are new steps with no links or timer.
+
+        Ingredient links: when replacing ingredients, keep each one's
+        referenceId from get_recipe. The update is refused, with nothing
+        changed, if any step would link to an ingredient no longer in the list;
+        to unlink on purpose, change those steps' ingredientReferences in the
+        same call.
+
         Args:
             slug: The unique text identifier for the recipe to be updated.
             name: New name for the recipe.
@@ -504,7 +630,8 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             ingredients: Ingredient strings and/or structured objects, as in
                 create_recipe. Replaces the ingredient list when provided.
             instructions: Step strings and/or structured objects, as in
-                create_recipe. Replaces the instruction list when provided.
+                create_recipe. Replaces the instruction list when provided;
+                see "Editing steps" above.
             notes: Recipe notes, each a text with an optional title. Replaces
                 the whole note list when provided (an empty list clears it), so
                 include the existing notes you want to keep; read them with
@@ -536,9 +663,14 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 raise ValueError("At least one field must be provided to update")
             if ingredients is not None or instructions is not None:
                 current = mealie.get_recipe(slug)
-                return mealie.update_recipe(
-                    slug, _compose_recipe(current, recipe_data)
-                )
+                if instructions is not None:
+                    _keep_omitted_step_fields(
+                        current.get("recipeInstructions"),
+                        recipe_data["recipeInstructions"],
+                    )
+                updated = _compose_recipe(current, recipe_data)
+                _reject_broken_step_links(current, updated)
+                return mealie.update_recipe(slug, updated)
             if settings is not None:
                 # Mealie drops some toggles omitted from a settings PATCH, so
                 # send the complete object built from the recipe's current one
