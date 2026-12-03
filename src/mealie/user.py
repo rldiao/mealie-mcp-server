@@ -1,6 +1,8 @@
 import logging
 from typing import Any, Dict, Optional
 
+from .client import path_segment
+
 logger = logging.getLogger("mealie-mcp")
 
 
@@ -51,6 +53,7 @@ class UserMixin:
         """
         if not slug or not slug.strip():
             raise ValueError("Recipe slug cannot be empty")
+        slug = path_segment(slug)
         if rating is None and is_favorite is None:
             raise ValueError("Provide a rating, is_favorite, or both")
         payload: Dict[str, Any] = {}
@@ -63,5 +66,5 @@ class UserMixin:
             raise ValueError("Could not determine the current user")
 
         logger.info({"message": "Rating recipe"})
-        self._handle_request("POST", f"/api/users/{user_id}/ratings/{slug}", json=payload)
+        self._handle_request("POST", f"/api/users/{path_segment(user_id)}/ratings/{slug}", json=payload)
         return {"success": True, "slug": slug, **payload}

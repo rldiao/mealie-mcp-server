@@ -3,6 +3,8 @@ from typing import Any, Dict, Optional
 
 from utils import format_api_params
 
+from .client import path_segment
+
 logger = logging.getLogger("mealie-mcp")
 
 COOKBOOKS = "/api/households/cookbooks"
@@ -30,7 +32,7 @@ class CookbooksMixin:
         if not cookbook_id or not cookbook_id.strip():
             raise ValueError("Cookbook ID cannot be empty")
         logger.info({"message": "Retrieving cookbook"})
-        return self._handle_request("GET", f"{COOKBOOKS}/{cookbook_id}")
+        return self._handle_request("GET", f"{COOKBOOKS}/{path_segment(cookbook_id)}")
 
     def create_cookbook(self, cookbook: Dict[str, Any]) -> Dict[str, Any]:
         """Create a cookbook from Mealie-cased fields (name is required)."""
@@ -56,4 +58,4 @@ class CookbooksMixin:
         if not cookbook_id or not cookbook_id.strip():
             raise ValueError("Cookbook ID cannot be empty")
         logger.info({"message": "Deleting cookbook"})
-        return self._handle_request("DELETE", f"{COOKBOOKS}/{cookbook_id}")
+        return self._handle_request("DELETE", f"{COOKBOOKS}/{path_segment(cookbook_id)}")

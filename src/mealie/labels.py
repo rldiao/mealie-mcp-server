@@ -3,6 +3,8 @@ from typing import Any, Dict, List, Optional
 
 from utils import format_api_params
 
+from .client import path_segment
+
 from .updates import merge_replacement_record
 
 logger = logging.getLogger("mealie-mcp")
@@ -79,7 +81,7 @@ class LabelsMixin:
             raise ValueError("Label ID cannot be empty")
 
         logger.info({"message": "Retrieving label"})
-        return self._handle_request("GET", f"/api/groups/labels/{label_id}")
+        return self._handle_request("GET", f"/api/groups/labels/{path_segment(label_id)}")
 
     def update_label(self, label_id: str, label_data: Dict[str, Any]) -> Dict[str, Any]:
         """Update a specific label.
@@ -101,7 +103,7 @@ class LabelsMixin:
 
         logger.info({"message": "Updating label"})
         return self._handle_request(
-            "PUT", f"/api/groups/labels/{label_id}", json=merged
+            "PUT", f"/api/groups/labels/{path_segment(label_id)}", json=merged
         )
 
     def delete_label(self, label_id: str) -> Dict[str, Any]:
@@ -117,4 +119,4 @@ class LabelsMixin:
             raise ValueError("Label ID cannot be empty")
 
         logger.info({"message": "Deleting label"})
-        return self._handle_request("DELETE", f"/api/groups/labels/{label_id}")
+        return self._handle_request("DELETE", f"/api/groups/labels/{path_segment(label_id)}")

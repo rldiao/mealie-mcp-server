@@ -200,7 +200,7 @@ See [Usage Examples](USAGE_EXAMPLES.md) for detailed workflows and troubleshooti
 
 ## Available Tools
 
-### Recipe Tools (15 operations)
+### Recipe Tools (16 operations)
 
 - `get_recipes` - List/search recipes with advanced filtering, including query
   filters on time and rating (e.g. `totalTimeSeconds <= 1800`) and cookbooks
@@ -211,6 +211,7 @@ See [Usage Examples](USAGE_EXAMPLES.md) for detailed workflows and troubleshooti
 - `import_recipe_from_url` - Import a recipe from a web page
 - `update_recipe` - Update content or metadata, including notes, nutrition, and
   display settings; omitted fields are preserved, and empty lists clear content
+- `add_recipe_note` - Append one note to a recipe, keeping its existing notes
 - `duplicate_recipe` - Clone a recipe
 - `mark_recipe_last_made` - Update last made timestamp
 - `rate_recipe` - Set your star rating and/or favorite flag on a recipe
@@ -343,10 +344,10 @@ Use the returned `slug` for later calls, because a rename can change it.
 - `update_cookbook` - Change a cookbook, keeping omitted fields
 - `delete_cookbook` - Delete a cookbook (recipes are not affected)
 
-**Total: 96 tools**
+**Total: 97 tools**
 
 With `MEALIE_ENABLE_AI_IMPORT=true`, `import_recipe_with_ai` adds one optional
-recipe operation: **96 total tools, including 16 recipe tools**. It is absent
+recipe operation: **98 total tools, including 17 recipe tools**. It is absent
 from discovery and cannot be called when disabled.
 
 ### Migrating consolidated tools (breaking change)
@@ -526,6 +527,19 @@ suit, so pass every value you want to keep:
 # Clears every nutrition value except fat.
 update_recipe(slug="...", nutrition={"fatContent": "12"})
 ```
+
+### Notes Are Replaced by `update_recipe`, Appended by `add_recipe_note`
+
+Recipe notes are a list of `{title, text}` entries. Like ingredients and
+instructions, `update_recipe(notes=[...])` replaces the whole list, so include
+the existing notes you want to keep. `add_recipe_note` reads the current notes
+and appends one:
+
+```python
+add_recipe_note(slug="...", title="Storage", text="Keeps 4 days refrigerated.")
+```
+
+Mealie requires a note title but accepts an empty one; `title` defaults to `""`.
 
 ### Parsing Ingredients in Bulk
 

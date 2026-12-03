@@ -7,8 +7,8 @@ from copy import deepcopy
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import Field
 from mcp.server.fastmcp.exceptions import ToolError
+from pydantic import AnyHttpUrl, Field, TypeAdapter
 
 from mealie import MealieFetcher
 from models.recipe import (
@@ -30,8 +30,7 @@ def _build_ingredient(
 ) -> RecipeIngredient:
     """Coerce a flat string or structured ingredient into a RecipeIngredient.
 
-    A plain string becomes a note for Mealie's natural-language parser to
-    resolve; a structured object maps its fields straight onto the Mealie
+    A plain string is stored as a note without implicit parsing; a structured object maps its fields straight onto the Mealie
     RecipeIngredient model.
     """
     if isinstance(ingredient, str):
@@ -174,23 +173,29 @@ def _recipe_changes(
     changes = {
         field_names[key]: value for key, value in fields.items() if value is not None
     }
+    # Mealie 3.29 displays structured duration and free text together. An explicit
+    # text replacement must clear only that duration; unrelated times stay intact.
+    for field in ("totalTime", "prepTime", "performTime"):
+        if field in changes:
+            changes.setdefault(field + "Seconds", None)
     if "name" in changes:
         _require_text(changes["name"], "Recipe name")
     if "recipeServings" in changes and not math.isfinite(changes["recipeServings"]):
         raise ValueError("Servings must be finite")
     for key in ("totalTimeSeconds", "prepTimeSeconds", "performTimeSeconds"):
-        if key in changes:
+        if changes.get(key) is not None:
             _require_duration(changes[key], key)
     built_ingredients = [_build_ingredient(i) for i in ingredients or []]
     built_instructions = [_build_instruction(i) for i in instructions or []]
     _normalize_references(built_ingredients, built_instructions)
     if ingredients is not None:
         changes["recipeIngredient"] = [
-            i.model_dump(exclude_none=True) for i in built_ingredients
+            i.model_dump(exclude_none=True, exclude_unset=True, exclude={"display"})
+            for i in built_ingredients
         ]
     if instructions is not None:
         changes["recipeInstructions"] = [
-            i.model_dump(exclude_none=True) for i in built_instructions
+            i.model_dump(exclude_none=True, exclude_unset=True) for i in built_instructions
         ]
     if tags is not None:
         changes["tags"] = [_organizer_payload(t) for t in tags]
@@ -237,7 +242,7 @@ def _created_recipe_stage(slug: str, stage: str):
     try:
         with tool_error_boundary("Error completing created recipe"):
             yield
-    except ToolError:
+    except ToolError as error:
         raise ToolError(
             json.dumps(
                 {
@@ -247,6 +252,7 @@ def _created_recipe_stage(slug: str, stage: str):
                     ),
                     "created_slug": slug,
                     "stage": stage,
+                    "detail": str(error),
                 }
             )
         ) from None
@@ -260,7 +266,7 @@ def _create_populated_recipe(
 ) -> Dict[str, Any]:
     _require_text(name, "Recipe name")
     if image_url is not None:
-        _require_text(image_url, "Image URL")
+        TypeAdapter(AnyHttpUrl).validate_python(image_url)
     slug = mealie.create_recipe(name)
     with _created_recipe_stage(slug, "fetch"):
         current = mealie.get_recipe(slug)
@@ -399,6 +405,8 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                     "recipeYield",
                     "totalTime",
                     "totalTimeSeconds",
+                    "prepTimeSeconds",
+                    "performTimeSeconds",
                     "rating",
                     "orgURL",
                     "tags",
@@ -468,7 +476,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         notes: Optional[List[RecipeNoteInput]] = None,
         nutrition: Optional[RecipeNutritionInput] = None,
         settings: Optional[RecipeSettingsInput] = None,
-    ) -> Dict[str, Any]:
+        ) -> Dict[str, Any]:
         """Create a recipe and populate all of its content in one call.
 
         Use when the recipe is already composed into ingredients and instructions.
@@ -480,8 +488,8 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         Ingredients and instructions each accept either a plain string or a
         structured object:
 
-        - An ingredient string (e.g. "200 g basmati rice") is resolved by
-          Mealie's natural-language parser into quantity/unit/food.
+        - An ingredient string (e.g. "200 g basmati rice") is stored as a text
+          note. Use parse_ingredients explicitly for quantity/unit/food.
         - An ingredient object can set quantity, note, title, an existing
           Mealie unit/food (by id and name), a referenceId for step links, and
           substitutions (each a substituteFoodId of an existing food, a note, or
@@ -497,7 +505,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             name: The name of the new recipe.
             description: Recipe description.
             org_url: Source URL for the recipe (shown as a link in the Mealie UI).
-            total_time: Total time as free text, e.g. "35 min" or ISO-8601 "PT35M".
+            total_time: Total time as free text, e.g. "35 min".
             prep_time: Preparation time, same format as total_time.
             cook_time: Cooking time, same format as total_time.
             perform_time: Hands-on/active time, same format as total_time.
@@ -523,6 +531,8 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 toggles you pass are changed; the rest keep the defaults Mealie
                 seeds from the household preferences. Set showAssets here when
                 you know you are about to attach a file.
+            notes: Recipe notes (tips, substitutions, storage advice), each a
+                text with an optional title.
 
         Returns:
             Dict[str, Any]: The created recipe details.
@@ -582,7 +592,8 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         Omitted or null fields are unchanged. Provided ingredient/instruction
         lists replace those fields; empty lists clear them. Content changes use
         a read-merge-write to preserve other recipe fields; metadata-only changes
-        use PATCH.
+        use PATCH. Setting total_time, prep_time, or perform_time clears the
+        corresponding structured duration in Mealie 3.29 and later.
 
         Args:
             slug: The unique text identifier for the recipe to be updated.
@@ -590,7 +601,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             description: New description for the recipe.
             recipe_yield: Yield as free text, e.g. "4 Portionen".
             servings: Number of servings (numeric).
-            total_time: Total time as free text, e.g. "35 min" or ISO-8601 "PT35M".
+            total_time: Total time as free text, e.g. "35 min".
             prep_time: Preparation time, same format as total_time.
             cook_time: Cooking time, same format as total_time.
             perform_time: Hands-on/active time, same format as total_time.
@@ -667,6 +678,29 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             if return_recipe:
                 return result
             return _update_summary(slug, result, list(recipe_data))
+
+    @mcp.tool()
+    def add_recipe_note(slug: str, text: str, title: str = "") -> Dict[str, Any]:
+        """Append one note to a recipe, keeping its existing notes.
+
+        Use for adding a tip, substitution, or storage advice without having to
+        resend the other notes. To edit, reorder, or delete notes, pass the
+        complete list to update_recipe instead.
+
+        Args:
+            slug: The unique text identifier for the recipe.
+            text: The note body. Markdown is rendered by Mealie.
+            title: Optional heading for the note, e.g. "Storage".
+
+        Returns:
+            Dict[str, Any]: The updated recipe details.
+        """
+        with tool_error_boundary("Error adding recipe note"):
+            _require_text(slug, "Recipe slug")
+            _require_text(text, "Note text")
+            note = RecipeNoteInput(title=title, text=text).model_dump(exclude_none=True)
+            current = mealie.get_recipe(slug).get("notes") or []
+            return mealie.patch_recipe(slug, {"notes": [*current, note]})
 
     @mcp.tool()
     def duplicate_recipe(slug: str, name: Optional[str] = None) -> Dict[str, Any]:

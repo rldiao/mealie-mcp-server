@@ -1,3 +1,4 @@
+from .client import path_segment
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -64,18 +65,18 @@ class MealplanMixin:
             raise ValueError("Rule ID cannot be empty")
         if not changes:
             raise ValueError("At least one field must be provided to update")
-        current = self._handle_request("GET", f"{MEALPLAN_RULES}/{rule_id}")
+        current = self._handle_request("GET", f"{MEALPLAN_RULES}/{path_segment(rule_id)}")
         merged = {key: current.get(key) for key in RULE_FIELDS if key in current}
         merged.update(changes)
         logger.info({"message": "Updating mealplan rule"})
-        return self._handle_request("PUT", f"{MEALPLAN_RULES}/{rule_id}", json=merged)
+        return self._handle_request("PUT", f"{MEALPLAN_RULES}/{path_segment(rule_id)}", json=merged)
 
     def delete_mealplan_rule(self, rule_id: str) -> Dict[str, Any]:
         """Delete a meal plan rule."""
         if not rule_id or not rule_id.strip():
             raise ValueError("Rule ID cannot be empty")
         logger.info({"message": "Deleting mealplan rule"})
-        return self._handle_request("DELETE", f"{MEALPLAN_RULES}/{rule_id}")
+        return self._handle_request("DELETE", f"{MEALPLAN_RULES}/{path_segment(rule_id)}")
 
     def get_mealplan_ical_feed(self) -> Dict[str, Any]:
         """Get the household's meal plan iCal subscription URL, if enabled.
@@ -197,7 +198,7 @@ class MealplanMixin:
         self, entry_id: int | str, entry_data: Dict[str, Any]
     ) -> Dict[str, Any]:
         """Update an entry while preserving fields required by Mealie's PUT."""
-        entry_id = "" if entry_id is None else str(entry_id).strip()
+        entry_id = path_segment(entry_id)
         if not entry_id:
             raise ValueError("Mealplan entry ID cannot be empty")
         patch = MealPlanUpdate.model_validate(entry_data).model_dump(
@@ -233,7 +234,7 @@ class MealplanMixin:
             ValueError: If item_id is empty
             MealieApiError: If the API request fails
         """
-        item_id = "" if item_id is None else str(item_id).strip()
+        item_id = path_segment(item_id)
         if not item_id:
             raise ValueError("Mealplan entry ID cannot be empty")
 
