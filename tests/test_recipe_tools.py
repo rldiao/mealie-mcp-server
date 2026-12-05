@@ -989,3 +989,9 @@ async def test_add_recipe_note_surfaces_write_failure(invoke, fetcher, monkeypat
     monkeypatch.setattr(fetcher, "patch_recipe", reject)
     with pytest.raises(ToolError, match="HTTP 422"):
         await invoke("add_recipe_note", slug="test-recipe", text="x")
+
+
+async def test_edit_note_keeps_reference_id(invoke, fetcher):
+    note = {"title": "Rest", "text": "Updated", "referenceId": str(uuid.uuid4())}
+    await invoke("update_recipe", slug="test-recipe", notes=[note])
+    assert fetcher.last("PATCH", "/api/recipes/")["json"] == {"notes": [note]}

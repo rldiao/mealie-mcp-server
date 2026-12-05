@@ -116,7 +116,7 @@ def _require_text(value: str, label: str) -> None:
 def _note_payload(note: RecipeNote) -> Dict[str, str]:
     """Serialize a note, rejecting an empty body before any request."""
     _require_text(note.text, "Note text")
-    return {"title": note.title, "text": note.text}
+    return note.model_dump(mode="json", exclude_none=True)
 
 
 def _recipe_changes(
@@ -508,7 +508,8 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             notes: Recipe notes, each a text with an optional title. Replaces
                 the whole note list when provided (an empty list clears it), so
                 include the existing notes you want to keep; read them with
-                get_recipe. To append a single note, use add_recipe_note.
+                get_recipe and keep their referenceId values to preserve step links.
+                To append a single note, use add_recipe_note.
 
         Returns:
             Dict[str, Any]: The updated recipe details.

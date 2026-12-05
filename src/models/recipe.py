@@ -1,4 +1,5 @@
 from typing import Any, Dict, List, Optional
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -171,6 +172,9 @@ class RecipeNote(BaseModel):
         default="", description='Optional heading, e.g. "Storage". May be empty.'
     )
     text: str = Field(description="The note body. Markdown is rendered by Mealie.")
+    referenceId: UUID | None = Field(
+        default=None, description="Copy from get_recipe to preserve links to this note."
+    )
 
 
 class RecipeCategory(BaseModel):
