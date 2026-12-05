@@ -186,6 +186,15 @@ def _compose_recipe(
     recipe = deepcopy(current)
     recipe.setdefault("nutrition", {})
     recipe.update(deepcopy(changes))
+    if "notes" in changes:
+        previous_ids = {note.get("referenceId") for note in current.get("notes") or []}
+        kept_ids = {note.get("referenceId") for note in changes["notes"]}
+        removed_ids = previous_ids - kept_ids - {None}
+        for step in recipe.get("recipeInstructions") or []:
+            if removed_ids and step.get("noteReferences"):
+                step["noteReferences"] = [
+                    link for link in step["noteReferences"] if link.get("referenceId") not in removed_ids
+                ]
     if "settings" in changes:
         recipe["settings"] = {
             **deepcopy(current.get("settings") or {}),
@@ -535,7 +544,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             )
             if not recipe_data:
                 raise ValueError("At least one field must be provided to update")
-            if ingredients is not None or instructions is not None:
+            if ingredients is not None or instructions is not None or notes is not None:
                 current = mealie.get_recipe(slug)
                 return mealie.update_recipe(
                     slug, _compose_recipe(current, recipe_data)

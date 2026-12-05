@@ -894,19 +894,20 @@ async def test_create_recipe_sets_notes_with_default_title(invoke, fetcher):
     ]
 
 
-async def test_update_recipe_notes_only_uses_patch(invoke, fetcher):
+async def test_update_recipe_notes_only_merges_content(invoke, fetcher):
     await invoke(
         "update_recipe", slug="test-recipe", notes=[{"title": "T", "text": "Body"}]
     )
     assert [(r["method"], r["url"]) for r in fetcher.requests] == [
-        ("PATCH", "/api/recipes/test-recipe")
+        ("GET", "/api/recipes/test-recipe"),
+        ("PUT", "/api/recipes/test-recipe"),
     ]
-    assert fetcher.requests[0]["json"] == {"notes": [{"title": "T", "text": "Body"}]}
+    assert fetcher.requests[-1]["json"]["notes"] == [{"title": "T", "text": "Body"}]
 
 
 async def test_update_recipe_empty_notes_clears(invoke, fetcher):
     await invoke("update_recipe", slug="test-recipe", notes=[])
-    assert fetcher.last("PATCH", "/api/recipes/")["json"] == {"notes": []}
+    assert fetcher.last("PUT", "/api/recipes/")["json"]["notes"] == []
 
 
 async def test_update_recipe_notes_with_content_preserves_other_fields(
@@ -994,4 +995,18 @@ async def test_add_recipe_note_surfaces_write_failure(invoke, fetcher, monkeypat
 async def test_edit_note_keeps_reference_id(invoke, fetcher):
     note = {"title": "Rest", "text": "Updated", "referenceId": str(uuid.uuid4())}
     await invoke("update_recipe", slug="test-recipe", notes=[note])
-    assert fetcher.last("PATCH", "/api/recipes/")["json"] == {"notes": [note]}
+    assert fetcher.last("PUT", "/api/recipes/")["json"]["notes"] == [note]
+
+
+@pytest.mark.parametrize("keep_first", [False, True])
+async def test_removing_linked_notes_updates_step_links(invoke, fetcher, keep_first):
+    ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    notes = [{"title": "", "text": "Rest", "referenceId": ref} for ref in ids]
+    links = [{"referenceId": ref} for ref in ids]
+    step = {"text": "Wait", "durationSeconds": 60, "noteReferences": links}
+    fetcher.recipe.update(notes=notes, recipeInstructions=[step])
+    keep = int(keep_first)
+    await invoke("update_recipe", slug="test-recipe", notes=notes[:keep])
+    write = fetcher.requests[-1]["json"]
+    assert write["recipeInstructions"] == [{**step, "noteReferences": links[:keep]}]
+    assert write["notes"] == notes[:keep]
