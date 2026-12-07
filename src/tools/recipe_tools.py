@@ -141,6 +141,7 @@ def _recipe_changes(
         "perform_time": "performTime",
         "recipe_yield": "recipeYield",
         "servings": "recipeServings",
+        "yield_quantity": "recipeYieldQuantity",
     }
     changes = {
         field_names[key]: value for key, value in fields.items() if value is not None
@@ -154,6 +155,10 @@ def _recipe_changes(
         _require_text(changes["name"], "Recipe name")
     if "recipeServings" in changes and not math.isfinite(changes["recipeServings"]):
         raise ValueError("Servings must be finite")
+    if "recipeYieldQuantity" in changes and not math.isfinite(
+        changes["recipeYieldQuantity"]
+    ):
+        raise ValueError("Yield quantity must be finite")
     built_ingredients = [_build_ingredient(i) for i in ingredients or []]
     built_instructions = [_build_instruction(i) for i in instructions or []]
     _normalize_references(built_ingredients, built_instructions)
@@ -370,6 +375,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         cook_time: Optional[str] = None,
         perform_time: Optional[str] = None,
         recipe_yield: Optional[str] = None,
+        yield_quantity: Optional[float] = None,
         servings: Optional[float] = None,
         image_url: Optional[str] = None,
         ingredients: Optional[List[Union[str, RecipeIngredientInput]]] = None,
@@ -409,8 +415,15 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             prep_time: Preparation time, same format as total_time.
             cook_time: Cooking time, same format as total_time.
             perform_time: Hands-on/active time, same format as total_time.
-            recipe_yield: Yield as free text, e.g. "4 Portionen".
-            servings: Number of servings (numeric).
+            recipe_yield: Yield unit or description as free text, e.g.
+                "Portionen" or "small jars". Mealie shows it after
+                yield_quantity.
+            yield_quantity: Numeric yield amount (Mealie's
+                recipeYieldQuantity), e.g. 4 for "4 Portionen". Mealie displays
+                this number, not servings, in the yield line, so set both when
+                changing the portion count.
+            servings: Number of servings (numeric); used by Mealie to scale
+                ingredient amounts.
             image_url: URL of an image to scrape and set as the recipe image.
             ingredients: Ingredient strings and/or structured ingredient objects.
             instructions: Instruction strings and/or structured instruction objects.
@@ -440,6 +453,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 cook_time=cook_time,
                 perform_time=perform_time,
                 recipe_yield=recipe_yield,
+                yield_quantity=yield_quantity,
                 servings=servings,
                 ingredients=ingredients,
                 instructions=instructions,
@@ -457,6 +471,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         name: Optional[str] = None,
         description: Optional[str] = None,
         recipe_yield: Optional[str] = None,
+        yield_quantity: Optional[float] = None,
         servings: Optional[float] = None,
         total_time: Optional[str] = None,
         prep_time: Optional[str] = None,
@@ -483,8 +498,15 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             slug: The unique text identifier for the recipe to be updated.
             name: New name for the recipe.
             description: New description for the recipe.
-            recipe_yield: Yield as free text, e.g. "4 Portionen".
-            servings: Number of servings (numeric).
+            recipe_yield: Yield unit or description as free text, e.g.
+                "Portionen" or "small jars". Mealie shows it after
+                yield_quantity.
+            yield_quantity: Numeric yield amount (Mealie's
+                recipeYieldQuantity), e.g. 4 for "4 Portionen". Mealie displays
+                this number, not servings, in the yield line, so set both when
+                changing the portion count.
+            servings: Number of servings (numeric); used by Mealie to scale
+                ingredient amounts.
             total_time: Total time as free text, e.g. "35 min".
             prep_time: Preparation time, same format as total_time.
             cook_time: Cooking time, same format as total_time.
@@ -503,6 +525,8 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 not reliably preserve toggles left out of a settings PATCH.
             ingredients: Ingredient strings and/or structured objects, as in
                 create_recipe. Replaces the ingredient list when provided.
+                To change only yield or servings, omit ingredients; the stored
+                list, including sub-recipe links, is kept as is.
             instructions: Step strings and/or structured objects, as in
                 create_recipe. Replaces the instruction list when provided.
             notes: Recipe notes, each a text with an optional title. Replaces
@@ -518,6 +542,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 name=name,
                 description=description,
                 recipe_yield=recipe_yield,
+                yield_quantity=yield_quantity,
                 servings=servings,
                 total_time=total_time,
                 prep_time=prep_time,

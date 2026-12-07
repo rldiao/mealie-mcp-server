@@ -36,6 +36,9 @@
 - Keep MCP tool names and prompt references synchronized.
 - Preserve Mealie field casing at the API boundary, such as `recipeId`,
   `entryType`, and `perPage`.
+- Expose Mealie fields as tool arguments when Mealie displays them, such as
+  `recipeYieldQuantity`. Otherwise a related field (`recipeServings`) changes
+  while the UI keeps showing the old value.
 
 ## Adding an API Capability
 

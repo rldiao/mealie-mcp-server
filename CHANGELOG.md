@@ -28,6 +28,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `create_recipe` and `update_recipe` accept `yield_quantity`, mapped to
+  Mealie's `recipeYieldQuantity`. Mealie shows this number in the yield line,
+  so changing only `servings` previously left the displayed portion count
+  stale.
 - Instruction steps accept `durationSeconds`, Mealie's per-step timer (added in
   Mealie 3.30). `create_recipe` and `update_recipe` forward it, and recipe reads
   include it. Previously a step timer was dropped whenever `update_recipe`

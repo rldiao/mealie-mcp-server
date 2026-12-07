@@ -456,6 +456,20 @@ add_recipe_note(slug="...", title="Storage", text="Keeps 4 days refrigerated.")
 
 Mealie requires a note title but accepts an empty one; `title` defaults to `""`.
 
+### Yield Quantity, Servings, and Yield Text
+
+Mealie keeps three yield fields. `servings` (`recipeServings`) scales
+ingredient amounts, `yield_quantity` (`recipeYieldQuantity`) is the number shown
+in the yield line, and `recipe_yield` (`recipeYield`) is the text after it. Set
+the number and servings together when changing the portion count:
+
+```python
+update_recipe(slug="...", servings=4, yield_quantity=4, recipe_yield="servings")
+```
+
+Metadata-only updates like this leave the stored ingredients, including
+sub-recipe links, untouched.
+
 ### Parsing Ingredients in Bulk
 
 Resolving ingredients by hand costs one to two `get_foods` / `get_units` calls

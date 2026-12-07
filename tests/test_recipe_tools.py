@@ -24,7 +24,8 @@ async def test_recipe_creation_tool_schema_is_consolidated(server):
     assert schema["required"] == ["name"]
     assert set(schema["properties"]) == {
         "name", "description", "org_url", "total_time", "prep_time", "cook_time",
-        "perform_time", "recipe_yield", "servings", "image_url", "ingredients",
+        "perform_time", "recipe_yield", "yield_quantity", "servings", "image_url",
+        "ingredients",
         "instructions", "tags", "tools", "nutrition", "settings", "notes",
     }
 
@@ -989,3 +990,53 @@ async def test_add_recipe_note_surfaces_write_failure(invoke, fetcher, monkeypat
     monkeypatch.setattr(fetcher, "patch_recipe", reject)
     with pytest.raises(ToolError, match="HTTP 422"):
         await invoke("add_recipe_note", slug="test-recipe", text="x")
+
+
+@pytest.mark.parametrize(
+    "tool_name,arguments,method",
+    [
+        ("create_recipe", {"name": "Recipe"}, "PUT"),
+        ("update_recipe", {"slug": "test-recipe"}, "PATCH"),
+    ],
+)
+async def test_authoring_sets_yield_quantity(
+    invoke, fetcher, tool_name, arguments, method
+):
+    await invoke(
+        tool_name, **arguments, yield_quantity=4, recipe_yield="Portionen", servings=4
+    )
+    body = fetcher.last(method)["json"]
+    assert body["recipeYieldQuantity"] == 4
+    assert body["recipeYield"] == "Portionen"
+    assert body["recipeServings"] == 4
+
+
+async def test_update_recipe_yield_quantity_alone_is_a_valid_update(invoke, fetcher):
+    await invoke("update_recipe", slug="test-recipe", yield_quantity=2.5)
+    assert fetcher.last("PATCH", "/api/recipes/")["json"] == {
+        "recipeYieldQuantity": 2.5
+    }
+
+
+async def test_yield_update_keeps_stored_referenced_recipes(invoke, fetcher):
+    sub_recipe = {"id": "b2000002-0000-4000-8000-000000000002", "name": "Paste"}
+    fetcher.recipe["recipeIngredient"] = [
+        {"quantity": 1, "note": "", "referencedRecipe": sub_recipe}
+    ]
+    await invoke("update_recipe", slug="test-recipe", servings=4, yield_quantity=4)
+    body = fetcher.last("PATCH", "/api/recipes/")["json"]
+    assert "recipeIngredient" not in body
+    assert not fetcher.last("PUT")
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("nan")])
+async def test_yield_quantity_must_be_finite(invoke, fetcher, value):
+    with pytest.raises(ToolError):
+        await invoke("update_recipe", slug="test-recipe", yield_quantity=value)
+    assert fetcher.requests == []
+
+
+async def test_yield_quantity_failure_is_reported(invoke, fetcher):
+    fetcher.fail_on("/api/recipes/test-recipe")
+    with pytest.raises(ToolError):
+        await invoke("update_recipe", slug="test-recipe", yield_quantity=4)
