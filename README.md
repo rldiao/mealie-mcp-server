@@ -442,6 +442,34 @@ suit, so pass every value you want to keep:
 update_recipe(slug="...", nutrition={"fatContent": "12"})
 ```
 
+### Yield Quantity, Servings, and Yield Text
+
+Mealie keeps three yield fields. `servings` (`recipeServings`) scales
+ingredient amounts, `yield_quantity` (`recipeYieldQuantity`) is the number shown
+in the yield line, and `recipe_yield` (`recipeYield`) is the text after it. Set
+the number and servings together when changing the portion count:
+
+```python
+update_recipe(slug="...", servings=4, yield_quantity=4, recipe_yield="servings")
+```
+
+### Sub-Recipe Ingredients Must Be Re-Sent
+
+An ingredient can point at another recipe through `referencedRecipe`. Passing
+`ingredients` replaces the whole stored list, so every line that should keep its
+link must carry `referencedRecipe` again:
+
+```python
+update_recipe(slug="...", ingredients=[
+    {"quantity": 1, "unit": {"id": "...", "name": "tablespoon"},
+     "referencedRecipe": {"id": "...", "name": "Spice paste"}},
+    "2 onions",
+])
+```
+
+Metadata-only updates, such as `servings` or `yield_quantity`, leave the stored
+ingredients and their links untouched.
+
 ### Parsing Ingredients in Bulk
 
 Resolving ingredients by hand costs one to two `get_foods` / `get_units` calls

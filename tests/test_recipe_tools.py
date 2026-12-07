@@ -23,7 +23,8 @@ async def test_recipe_creation_tool_schema_is_consolidated(server):
     assert schema["required"] == ["name"]
     assert set(schema["properties"]) == {
         "name", "description", "org_url", "total_time", "prep_time", "cook_time",
-        "perform_time", "recipe_yield", "servings", "image_url", "ingredients",
+        "perform_time", "recipe_yield", "yield_quantity", "servings", "image_url",
+        "ingredients",
         "instructions", "tags", "tools", "nutrition", "settings",
     }
 
@@ -798,3 +799,134 @@ def test_recipe_api_upload_logs_exclude_filenames_and_identifiers(fetcher, caplo
     fetcher.upload_recipe_asset("private-slug", b"private-content", "private-file.pdf")
     for private in ("private-slug", "private-content", "private-file"):
         assert private not in caplog.text
+
+
+SUB_RECIPE = {
+    "id": "b2000002-0000-4000-8000-000000000002",
+    "name": "Spice Paste",
+    "slug": "spice-paste",
+}
+
+
+@pytest.mark.parametrize(
+    "tool_name,arguments",
+    [
+        ("create_recipe", {"name": "Stew"}),
+        ("update_recipe", {"slug": "test-recipe"}),
+    ],
+)
+async def test_authoring_forwards_referenced_recipe(
+    invoke, fetcher, tool_name, arguments
+):
+    await invoke(
+        tool_name,
+        **arguments,
+        ingredients=[
+            {
+                "quantity": 1,
+                "unit": {"id": "u1", "name": "tablespoon"},
+                "referencedRecipe": SUB_RECIPE,
+            },
+            "2 onions",
+        ],
+    )
+    ings = fetcher.last("PUT", "/api/recipes/")["json"]["recipeIngredient"]
+    assert ings[0]["referencedRecipe"] == SUB_RECIPE
+    assert ings[0]["quantity"] == 1
+    assert ings[0]["unit"]["name"] == "tablespoon"
+    assert "referencedRecipe" not in ings[1]
+
+
+async def test_referenced_recipe_drops_extra_keys_and_optional_slug(invoke, fetcher):
+    # a full referencedRecipe copied from get_recipe output is trimmed to id/name
+    await invoke(
+        "update_recipe",
+        slug="test-recipe",
+        ingredients=[
+            {
+                "quantity": 2,
+                "referencedRecipe": {
+                    "id": SUB_RECIPE["id"],
+                    "name": SUB_RECIPE["name"],
+                    "recipeIngredient": [{"note": "chili"}],
+                },
+            }
+        ],
+    )
+    ing = fetcher.last("PUT", "/api/recipes/")["json"]["recipeIngredient"][0]
+    assert ing["referencedRecipe"] == {
+        "id": SUB_RECIPE["id"],
+        "name": SUB_RECIPE["name"],
+    }
+
+
+@pytest.mark.parametrize("reference", [{}, {"id": ""}, {"name": "No id"}, "x"])
+async def test_referenced_recipe_requires_id_before_requests(
+    invoke, fetcher, reference
+):
+    with pytest.raises(ToolError):
+        await invoke(
+            "update_recipe",
+            slug="test-recipe",
+            ingredients=[{"quantity": 1, "referencedRecipe": reference}],
+        )
+    assert fetcher.requests == []
+
+
+async def test_metadata_update_keeps_stored_referenced_recipes(invoke, fetcher):
+    fetcher.recipe["recipeIngredient"] = [
+        {"quantity": 1, "note": "", "referencedRecipe": SUB_RECIPE}
+    ]
+    await invoke("update_recipe", slug="test-recipe", servings=4, yield_quantity=4)
+    body = fetcher.last("PATCH", "/api/recipes/")["json"]
+    assert "recipeIngredient" not in body
+    assert fetcher.recipe["recipeIngredient"][0]["referencedRecipe"] == SUB_RECIPE
+
+
+async def test_referenced_recipe_failure_is_reported(invoke, fetcher):
+    fetcher.fail_on("/api/recipes/test-recipe")
+    with pytest.raises(ToolError):
+        await invoke(
+            "update_recipe",
+            slug="test-recipe",
+            ingredients=[{"quantity": 1, "referencedRecipe": SUB_RECIPE}],
+        )
+
+
+@pytest.mark.parametrize(
+    "tool_name,arguments,method",
+    [
+        ("create_recipe", {"name": "Recipe"}, "PUT"),
+        ("update_recipe", {"slug": "test-recipe"}, "PATCH"),
+    ],
+)
+async def test_authoring_sets_yield_quantity(
+    invoke, fetcher, tool_name, arguments, method
+):
+    await invoke(
+        tool_name, **arguments, yield_quantity=4, recipe_yield="Portionen", servings=4
+    )
+    body = fetcher.last(method)["json"]
+    assert body["recipeYieldQuantity"] == 4
+    assert body["recipeYield"] == "Portionen"
+    assert body["recipeServings"] == 4
+
+
+async def test_update_recipe_yield_quantity_alone_is_a_valid_update(invoke, fetcher):
+    await invoke("update_recipe", slug="test-recipe", yield_quantity=2.5)
+    assert fetcher.last("PATCH", "/api/recipes/")["json"] == {
+        "recipeYieldQuantity": 2.5
+    }
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("nan")])
+async def test_yield_quantity_must_be_finite(invoke, fetcher, value):
+    with pytest.raises(ToolError):
+        await invoke("update_recipe", slug="test-recipe", yield_quantity=value)
+    assert fetcher.requests == []
+
+
+async def test_yield_quantity_failure_is_reported(invoke, fetcher):
+    fetcher.fail_on("/api/recipes/test-recipe")
+    with pytest.raises(ToolError):
+        await invoke("update_recipe", slug="test-recipe", yield_quantity=4)

@@ -9,6 +9,7 @@ from models.recipe import (
     Recipe,
     RecipeIngredientInput,
     RecipeInstructionInput,
+    RecipeReferenceInput,
     RecipeNutrition,
 )
 
@@ -150,3 +151,32 @@ def test_organizer_ref_rejects_missing_required_fields(missing):
 def test_ingredient_rejects_nonfinite_quantity(quantity):
     with pytest.raises(ValidationError):
         RecipeIngredientInput(quantity=quantity)
+
+
+def test_ingredient_input_accepts_referenced_recipe():
+    ingredient = RecipeIngredientInput(
+        quantity=1, referencedRecipe={"id": "r1", "name": "Paste"}
+    )
+    assert ingredient.referencedRecipe == RecipeReferenceInput(id="r1", name="Paste")
+    assert ingredient.model_dump(exclude_none=True) == {
+        "quantity": 1,
+        "referencedRecipe": {"id": "r1", "name": "Paste"},
+    }
+
+
+@pytest.mark.parametrize("reference", [{}, {"id": ""}, {"name": "Paste"}])
+def test_referenced_recipe_input_rejects_missing_id(reference):
+    with pytest.raises(ValidationError):
+        RecipeIngredientInput(referencedRecipe=reference)
+
+
+def test_recipe_ingredient_keeps_fetched_referenced_recipe():
+    recipe = Recipe.model_validate(
+        {
+            **BASE_RECIPE,
+            "recipeIngredient": [
+                {"quantity": 1, "referencedRecipe": {"id": "r1", "name": "Paste"}}
+            ],
+        }
+    )
+    assert recipe.recipeIngredient[0].referencedRecipe == {"id": "r1", "name": "Paste"}

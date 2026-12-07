@@ -43,6 +43,7 @@ class RecipeIngredient(BaseModel):
     title: Optional[str] = None
     originalText: Optional[str] = None
     referenceId: Optional[str] = None
+    referencedRecipe: Optional[Dict[str, Any]] = None
 
 
 class IngredientReference(BaseModel):
@@ -207,6 +208,23 @@ class Recipe(BaseModel):
     comments: Optional[List[Any]] = Field(default_factory=list)
 
 
+class RecipeReferenceInput(BaseModel):
+    """Reference to another existing Mealie recipe used as an ingredient.
+
+    Mealie links the sub-recipe by its id; look it up with get_recipes or
+    get_recipe. Extra keys (for example a full referencedRecipe object copied
+    from get_recipe output) are ignored, so only id, name, and slug are sent.
+    """
+
+    id: str = Field(min_length=1, description="UUID of the referenced recipe.")
+    name: Optional[str] = Field(
+        default=None, description="Display name of the referenced recipe."
+    )
+    slug: Optional[str] = Field(
+        default=None, description="Optional slug of the referenced recipe."
+    )
+
+
 class RecipeIngredientInput(BaseModel):
     """Structured ingredient accepted by the create/update recipe tools.
 
@@ -246,6 +264,16 @@ class RecipeIngredientInput(BaseModel):
     )
     title: Optional[str] = Field(
         default=None, description="Section heading rendered above this ingredient."
+    )
+    referencedRecipe: Optional[RecipeReferenceInput] = Field(
+        default=None,
+        description=(
+            "Another Mealie recipe used as this ingredient (a sub-recipe), e.g. "
+            '{"id": "<uuid>", "name": "Spice paste"}. Combine with quantity, '
+            "unit, and note for amounts like \"1 tbsp <sub-recipe>\"; food is "
+            "usually omitted. Ingredient lists replace the stored list, so "
+            "re-send referencedRecipe on every line that should keep its link."
+        ),
     )
 
 

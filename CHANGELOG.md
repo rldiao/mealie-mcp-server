@@ -28,6 +28,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `create_recipe` and `update_recipe` accept `yield_quantity`, mapped to
+  Mealie's `recipeYieldQuantity`. Mealie shows this number in the yield line,
+  so changing only `servings` previously left the displayed portion count
+  stale.
+- Structured ingredients accept `referencedRecipe` (`{id, name, slug?}`) to
+  link another recipe as a sub-recipe ingredient. Extra keys, such as a full
+  object copied from `get_recipe`, are trimmed to `id`, `name`, and `slug`.
 - `create_recipe` and `update_recipe` accept a `nutrition` argument covering
   Mealie's full key set (calories, macros, cholesterol, sodium, sugars, and the
   fat breakdown). Numbers are converted to the strings Mealie stores. Mealie
@@ -48,6 +55,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `create_recipe` and `update_recipe` no longer drop sub-recipe links when
+  ingredients are supplied. `referencedRecipe` was silently discarded before,
+  turning such lines into bare quantities.
 - Recipes now expose `showAssets` and `showNutrition` through their settings.
   Previously, uploaded assets and nutrition could be stored but hidden in the
   Mealie UI when household defaults disabled those cards.

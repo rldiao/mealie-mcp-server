@@ -36,6 +36,9 @@
 - Keep MCP tool names and prompt references synchronized.
 - Preserve Mealie field casing at the API boundary, such as `recipeId`,
   `entryType`, and `perPage`.
+- Input models ignore unknown keys. When a list replaces stored data, such as
+  recipe ingredients, model every field that must survive the round trip
+  (for example `referencedRecipe`). Otherwise it is lost silently.
 
 ## Adding an API Capability
 
