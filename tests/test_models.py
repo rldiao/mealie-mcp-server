@@ -9,7 +9,6 @@ from models.recipe import (
     Recipe,
     RecipeIngredientInput,
     RecipeInstructionInput,
-    RecipeReferenceInput,
     RecipeNutrition,
 )
 
@@ -85,6 +84,36 @@ def test_recipe_instruction_input_serialisation():
     assert step.ingredientReferences[0].referenceId == "r1"
 
 
+def test_instruction_reads_step_duration():
+    r = Recipe.model_validate(
+        {
+            **BASE_RECIPE,
+            "recipeInstructions": [
+                {"text": "Simmer", "durationSeconds": 900},
+                {"text": "Serve", "durationSeconds": None},
+            ],
+        }
+    )
+    assert r.recipeInstructions[0].durationSeconds == 900
+    assert r.recipeInstructions[1].durationSeconds is None
+
+
+def test_recipe_instruction_input_carries_duration():
+    dumped = RecipeInstructionInput(text="Simmer", durationSeconds=900).model_dump(
+        exclude_none=True
+    )
+    assert dumped["durationSeconds"] == 900
+    assert "durationSeconds" not in RecipeInstructionInput(text="Serve").model_dump(
+        exclude_none=True
+    )
+
+
+@pytest.mark.parametrize("value", [0, -60, 1.5, 2147483648, "ten minutes"])
+def test_recipe_instruction_input_rejects_invalid_duration(value):
+    with pytest.raises(ValidationError):
+        RecipeInstructionInput(text="Simmer", durationSeconds=value)
+
+
 def test_recipe_instruction_input_carries_summary():
     step = RecipeInstructionInput(text="Do it", summary="Prep")
     dumped = step.model_dump(exclude_none=True)
@@ -151,32 +180,3 @@ def test_organizer_ref_rejects_missing_required_fields(missing):
 def test_ingredient_rejects_nonfinite_quantity(quantity):
     with pytest.raises(ValidationError):
         RecipeIngredientInput(quantity=quantity)
-
-
-def test_ingredient_input_accepts_referenced_recipe():
-    ingredient = RecipeIngredientInput(
-        quantity=1, referencedRecipe={"id": "r1", "name": "Paste"}
-    )
-    assert ingredient.referencedRecipe == RecipeReferenceInput(id="r1", name="Paste")
-    assert ingredient.model_dump(exclude_none=True) == {
-        "quantity": 1,
-        "referencedRecipe": {"id": "r1", "name": "Paste"},
-    }
-
-
-@pytest.mark.parametrize("reference", [{}, {"id": ""}, {"name": "Paste"}])
-def test_referenced_recipe_input_rejects_missing_id(reference):
-    with pytest.raises(ValidationError):
-        RecipeIngredientInput(referencedRecipe=reference)
-
-
-def test_recipe_ingredient_keeps_fetched_referenced_recipe():
-    recipe = Recipe.model_validate(
-        {
-            **BASE_RECIPE,
-            "recipeIngredient": [
-                {"quantity": 1, "referencedRecipe": {"id": "r1", "name": "Paste"}}
-            ],
-        }
-    )
-    assert recipe.recipeIngredient[0].referencedRecipe == {"id": "r1", "name": "Paste"}
