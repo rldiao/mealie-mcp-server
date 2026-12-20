@@ -28,6 +28,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Optional server instructions for MCP clients. Set `MEALIE_MCP_INSTRUCTIONS`
+  (inline text) or `MEALIE_MCP_INSTRUCTIONS_FILE` (path to a UTF-8 text file; the
+  file wins when both are set) and the text is returned in the `initialize`
+  response as `instructions`. A named file that is unreadable, not UTF-8 or empty
+  stops startup with an error. With neither variable set nothing changes.
 - Instruction steps accept `durationSeconds`, Mealie's per-step timer (added in
   Mealie 3.30). `create_recipe` and `update_recipe` forward it, and recipe reads
   include it. Previously a step timer was dropped whenever `update_recipe`

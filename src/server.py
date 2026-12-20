@@ -16,6 +16,30 @@ logger = logging.getLogger("mealie-mcp")
 Transport = Literal["stdio", "sse", "streamable-http"]
 
 
+def _load_instructions() -> str | None:
+    """Return the optional server-level instructions sent to MCP clients.
+
+    MEALIE_MCP_INSTRUCTIONS_FILE (a path) wins over MEALIE_MCP_INSTRUCTIONS
+    (inline text). A blank value counts as unset. A file that is named but cannot
+    be read, is not UTF-8 text, or is empty is a startup error, so a typo never
+    silently turns the instructions off.
+    """
+    path = os.getenv("MEALIE_MCP_INSTRUCTIONS_FILE", "").strip()
+    if path:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read().strip()
+        except (OSError, UnicodeDecodeError) as error:
+            raise ValueError(
+                "MEALIE_MCP_INSTRUCTIONS_FILE must name a readable UTF-8 text file "
+                f"({type(error).__name__})"
+            ) from None
+        if not text:
+            raise ValueError("MEALIE_MCP_INSTRUCTIONS_FILE names an empty file")
+        return text
+    return os.getenv("MEALIE_MCP_INSTRUCTIONS", "").strip() or None
+
+
 @dataclass(frozen=True)
 class ServerConfig:
     base_url: str = field(repr=False)
@@ -25,6 +49,7 @@ class ServerConfig:
     port: int = 8765
     log_level: str = "INFO"
     enable_ai_import: bool = False
+    instructions: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_environment(cls) -> "ServerConfig":
@@ -61,6 +86,7 @@ class ServerConfig:
             port=port,
             log_level=log_level,
             enable_ai_import=ai_import == "true",
+            instructions=_load_instructions(),
         )
 
 
@@ -126,6 +152,7 @@ class _MealieServer(FastMCP):
             host=config.host if config else "127.0.0.1",
             port=config.port if config else 8765,
             log_level=config.log_level if config else "INFO",
+            instructions=config.instructions if config else None,
             lifespan=lifespan,
             # Avoid retaining server-side session state between HTTP requests.
             stateless_http=True,

@@ -102,6 +102,30 @@ your instance details. Never commit your API key.
 | `MCP_HOST` | `127.0.0.1` | HTTP bind address; use `0.0.0.0` in containers |
 | `MCP_PORT` | `8765` | HTTP port, from 1 to 65535 |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` |
+| `MEALIE_MCP_INSTRUCTIONS` | unset | Server instructions sent to clients in the MCP `initialize` response (inline text) |
+| `MEALIE_MCP_INSTRUCTIONS_FILE` | unset | Path to a UTF-8 text file with the server instructions; wins over `MEALIE_MCP_INSTRUCTIONS` when both are set |
+
+### Server instructions
+
+MCP servers can send clients a block of instructions in the `initialize`
+response (`result.instructions`). Clients usually add it to the model's context,
+so it is a place to say how the household uses Mealie: which import tool to use
+for which source, whether to parse ingredients after an import, and when to ask
+before changing something.
+
+Set `MEALIE_MCP_INSTRUCTIONS` for a short inline text, or
+`MEALIE_MCP_INSTRUCTIONS_FILE` for a longer one kept in a file. If both are set,
+the file is used. Leading and trailing whitespace is trimmed, and a blank value
+counts as unset. If the file is named but cannot be read, is not UTF-8 text, or is
+empty, the server exits at startup with an error that names the variable
+(never the file contents). With neither variable set, no instructions are sent.
+
+The text is advice for the client's model. The server does not enforce it.
+Restart the server after changing it.
+
+```bash
+export MEALIE_MCP_INSTRUCTIONS_FILE="$HOME/.config/mealie-mcp/instructions.md"
+```
 
 ## Remote Access
 
