@@ -16,7 +16,14 @@ import pytest
 def load_server(monkeypatch, request):
     monkeypatch.setenv("MEALIE_BASE_URL", "http://mealie.invalid")
     monkeypatch.setenv("MEALIE_API_KEY", "test-placeholder")
-    for name in ("MCP_TRANSPORT", "MCP_HOST", "MCP_PORT", "MEALIE_ENABLE_AI_IMPORT"):
+    for name in (
+        "MCP_TRANSPORT",
+        "MCP_HOST",
+        "MCP_PORT",
+        "MEALIE_ENABLE_AI_IMPORT",
+        "MEALIE_MCP_INSTRUCTIONS",
+        "MEALIE_MCP_INSTRUCTIONS_FILE",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("dotenv.load_dotenv", lambda: None)
 
@@ -363,3 +370,103 @@ async def test_http_sessions_initialize_list_and_call_tools(load_server, monkeyp
     assert sum(req.url.path == "/api/app/about" for req in requests) == 1
     factory.assert_called_once()
     assert mealie_client.is_closed
+
+
+INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-03-26",
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"},
+    },
+}
+
+
+def test_instructions_are_unset_by_default(load_server):
+    server, _, requests, factory = load_server()
+    assert server["ServerConfig"].from_environment().instructions is None
+    assert server["mcp"].instructions is None
+    assert requests == []
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("value", ["", "   ", "\n"])
+def test_blank_instructions_count_as_unset(load_server, monkeypatch, value):
+    monkeypatch.setenv("MEALIE_MCP_INSTRUCTIONS", value)
+    monkeypatch.setenv("MEALIE_MCP_INSTRUCTIONS_FILE", value)
+    server, _, _, _ = load_server()
+    assert server["ServerConfig"].from_environment().instructions is None
+
+
+def test_inline_instructions(load_server, monkeypatch):
+    monkeypatch.setenv("MEALIE_MCP_INSTRUCTIONS", "  Be brief.\n")
+    server, _, _, _ = load_server()
+    config = server["ServerConfig"].from_environment()
+    assert config.instructions == "Be brief."
+    assert "Be brief." not in repr(config)
+    assert server["create_server"](config).instructions == "Be brief."
+
+
+def test_instructions_file_wins_over_inline_text(load_server, monkeypatch, tmp_path):
+    path = tmp_path / "instructions.md"
+    path.write_text("From the file.\nSecond line.\n", encoding="utf-8")
+    monkeypatch.setenv("MEALIE_MCP_INSTRUCTIONS", "From the variable.")
+    monkeypatch.setenv("MEALIE_MCP_INSTRUCTIONS_FILE", str(path))
+    server, _, _, _ = load_server()
+    config = server["ServerConfig"].from_environment()
+    assert config.instructions == "From the file.\nSecond line."
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory", "empty", "not-utf8"])
+def test_unusable_instructions_file_fails_before_http_allocation(
+    load_server, monkeypatch, tmp_path, kind
+):
+    path = tmp_path / "instructions.md"
+    if kind == "directory":
+        path.mkdir()
+    elif kind == "empty":
+        path.write_text("  \n", encoding="utf-8")
+    elif kind == "not-utf8":
+        path.write_bytes(b"\xff\xfe\x00bad")
+    monkeypatch.setenv("MEALIE_MCP_INSTRUCTIONS", "Ignored because the file is named.")
+    monkeypatch.setenv("MEALIE_MCP_INSTRUCTIONS_FILE", str(path))
+    server, _, requests, factory = load_server()
+    with pytest.raises(ValueError, match="MEALIE_MCP_INSTRUCTIONS_FILE") as error:
+        server["main"]()
+    assert str(tmp_path) not in str(error.value)
+    assert requests == []
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("configured", [False, True])
+async def test_http_initialize_reports_instructions_only_when_configured(
+    load_server, monkeypatch, tmp_path, configured
+):
+    monkeypatch.setattr(
+        "sse_starlette.sse.AppStatus.should_exit_event", None, raising=False
+    )
+    if configured:
+        path = tmp_path / "instructions.md"
+        path.write_text("Ask before deleting anything.\n", encoding="utf-8")
+        monkeypatch.setenv("MEALIE_MCP_INSTRUCTIONS_FILE", str(path))
+    server, _, _, _ = load_server()
+    config = server["ServerConfig"].from_environment()
+    app = server["create_server"](config).streamable_http_app()
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://127.0.0.1:8765",
+        ) as client:
+            response = await client.post(
+                "/mcp",
+                headers={"Accept": "application/json, text/event-stream"},
+                json=INITIALIZE,
+            )
+    assert response.status_code == 200
+    result = json.loads(response.text.split("data:", 1)[1])["result"]
+    if configured:
+        assert result["instructions"] == "Ask before deleting anything."
+    else:
+        assert "instructions" not in result
