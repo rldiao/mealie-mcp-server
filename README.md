@@ -96,7 +96,8 @@ your instance details. Never commit your API key.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `MEALIE_BASE_URL` | Required | Mealie base URL, including protocol and port if needed |
-| `MEALIE_API_KEY` | Required | API key from your Mealie account settings |
+| `MEALIE_API_KEY` | Required unless `MEALIE_API_KEY_HEADER` is set for HTTP | API key from your Mealie account settings |
+| `MEALIE_API_KEY_HEADER` | Unset | Header name carrying each caller's Mealie API key (raw or `Bearer <key>`); enables multiuser HTTP mode |
 | `MEALIE_ENABLE_AI_IMPORT` | `false` | Opt in to AI recipe import; accepts `true`/`false` (case-insensitive) |
 | `MCP_TRANSPORT` | `stdio` | `stdio`, `streamable-http`, or legacy `sse` |
 | `MCP_HOST` | `127.0.0.1` | HTTP bind address; use `0.0.0.0` in containers |
@@ -117,10 +118,18 @@ uv run mealie-mcp-server
 
 The server will expose its MCP endpoint at `http://<host>:<port>/mcp`.
 
-**Security:** HTTP transports have no built-in authentication. Anyone who can
-reach the endpoint can use the configured Mealie credentials through its tools.
-Keep it on a trusted interface; for remote access, use a reverse proxy that
-enforces authentication and HTTPS.
+### Per-user API keys over HTTP
+
+Set `MEALIE_API_KEY_HEADER` (for example `Authorization` or `X-Mealie-API-Key`)
+and omit `MEALIE_API_KEY` so each HTTP tool call supplies its own Mealie API key
+as a raw value or `Bearer <key>`. Missing or invalid keys return a tool error.
+This works with clients that support per-user headers, such as LibreChat's
+`customUserVars`. `MEALIE_API_KEY_HEADER` requires `streamable-http` or `sse`;
+stdio still uses `MEALIE_API_KEY`.
+
+**Security:** HTTP transports rely on the Mealie API key on each request (or the
+shared `MEALIE_API_KEY`). Keep the endpoint on a trusted interface behind TLS
+and a reverse proxy that enforces authentication.
 
 ## Docker
 

@@ -25,6 +25,49 @@ class MealieApiError(Exception):
         super().__init__(f"{message} (Status Code: {status_code})")
 
 
+def _normalize_health_error(error: BaseException) -> BaseException:
+    if isinstance(error, httpx.HTTPStatusError):
+        return httpx.HTTPStatusError(
+            "Mealie API health check failed",
+            request=error.request,
+            response=error.response,
+        )
+    if isinstance(error, httpx.TimeoutException):
+        return TimeoutError("Mealie API health check timed out")
+    if isinstance(error, httpx.RequestError):
+        return ConnectionError("Could not connect to the Mealie API")
+    return error
+
+
+def check_mealie_health(base_url: str) -> None:
+    """Verify Mealie is reachable without using an API key.
+
+    Used for startup health checks when each HTTP request supplies its own
+    Mealie API key. ``/api/app/about`` is public; individual credentials are
+    validated the first time a per-request client is created.
+    """
+    if not base_url:
+        raise ValueError("Base URL cannot be empty")
+
+    # Third-party debug/info logs include request URLs and connection details.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    logger.debug({"operation": "Checking Mealie server health"})
+    http_client = httpx.Client(base_url=base_url, timeout=30.0)
+    try:
+        response = http_client.get("/api/app/about")
+        response.raise_for_status()
+    except BaseException as error:
+        MealieClient._log_failure("Checking Mealie health", error)
+        normalized = _normalize_health_error(error)
+        if normalized is error:
+            raise
+        raise normalized from None
+    finally:
+        http_client.close()
+    logger.info({"operation": "Connected to Mealie API"})
+
+
 class MealieClient:
 
     def __init__(self, base_url: str, api_key: str):
@@ -53,17 +96,10 @@ class MealieClient:
         except BaseException as error:
             self._client.close()
             self._log_failure("Checking Mealie health", error)
-            if isinstance(error, httpx.HTTPStatusError):
-                raise httpx.HTTPStatusError(
-                    "Mealie API health check failed",
-                    request=error.request,
-                    response=error.response,
-                ) from None
-            if isinstance(error, httpx.TimeoutException):
-                raise TimeoutError("Mealie API health check timed out") from None
-            if isinstance(error, httpx.RequestError):
-                raise ConnectionError("Could not connect to the Mealie API") from None
-            raise
+            normalized = _normalize_health_error(error)
+            if normalized is error:
+                raise
+            raise normalized from None
         logger.info({"operation": "Connected to Mealie API"})
 
     @staticmethod

@@ -5,6 +5,7 @@ import logging
 import runpy
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import anyio
@@ -16,7 +17,13 @@ import pytest
 def load_server(monkeypatch, request):
     monkeypatch.setenv("MEALIE_BASE_URL", "http://mealie.invalid")
     monkeypatch.setenv("MEALIE_API_KEY", "test-placeholder")
-    for name in ("MCP_TRANSPORT", "MCP_HOST", "MCP_PORT", "MEALIE_ENABLE_AI_IMPORT"):
+    for name in (
+        "MCP_TRANSPORT",
+        "MCP_HOST",
+        "MCP_PORT",
+        "MEALIE_ENABLE_AI_IMPORT",
+        "MEALIE_API_KEY_HEADER",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("dotenv.load_dotenv", lambda: None)
 
@@ -41,6 +48,48 @@ def load_server(monkeypatch, request):
         monkeypatch.setattr("mealie.client.httpx.Client", factory)
         namespace = runpy.run_module("server", run_name="transport_test_server")
         return namespace, client, requests, factory
+
+    return load
+
+
+@pytest.fixture
+def load_header_server(monkeypatch, request):
+    monkeypatch.setenv("MEALIE_BASE_URL", "http://mealie.invalid")
+    monkeypatch.delenv("MEALIE_API_KEY", raising=False)
+    monkeypatch.setenv("MEALIE_API_KEY_HEADER", "Authorization")
+    monkeypatch.setenv("MCP_TRANSPORT", "streamable-http")
+    for name in ("MCP_HOST", "MCP_PORT", "MEALIE_ENABLE_AI_IMPORT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda: None)
+    real_client = httpx.Client
+
+    def load(health_status=200):
+        requests = []
+        clients = []
+
+        def respond(api_request):
+            requests.append(api_request)
+            if api_request.url.path == "/api/users/self":
+                auth = api_request.headers.get("authorization")
+                if auth not in ("Bearer key-one", "Bearer key-two"):
+                    return httpx.Response(401, json={}, request=api_request)
+                return httpx.Response(200, json={"admin": False}, request=api_request)
+            if api_request.url.path == "/api/app/about":
+                return httpx.Response(health_status, json={}, request=api_request)
+            assert api_request.url.path == "/api/recipes"
+            return httpx.Response(200, json={"items": [], "total": 0}, request=api_request)
+
+        def factory(*args, **kwargs):
+            client = real_client(
+                *args, transport=httpx.MockTransport(respond), **kwargs
+            )
+            clients.append(client)
+            request.addfinalizer(client.close)
+            return client
+
+        monkeypatch.setattr("mealie.client.httpx.Client", factory)
+        namespace = runpy.run_module("server", run_name="header_auth_test_server")
+        return namespace, clients, requests
 
     return load
 
@@ -173,6 +222,8 @@ async def test_http_client_survives_individual_mcp_sessions(load_server):
     [
         ("MEALIE_BASE_URL", ""),
         ("MEALIE_API_KEY", ""),
+        ("MEALIE_API_KEY_HEADER", "bad header"),
+        ("MEALIE_API_KEY_HEADER", "Bad\r\nHeader"),
         ("MCP_TRANSPORT", "unsupported"),
         ("MCP_PORT", "not-a-port"),
         ("MCP_PORT", "0"),
@@ -188,6 +239,193 @@ def test_invalid_configuration_fails_before_http_allocation(load_server, monkeyp
         server["main"]()
     assert requests == []
     factory.assert_not_called()
+
+
+def test_header_auth_configuration_for_http_does_not_require_shared_key(
+    load_server, monkeypatch
+):
+    monkeypatch.delenv("MEALIE_API_KEY")
+    monkeypatch.setenv("MEALIE_API_KEY_HEADER", "Authorization")
+    monkeypatch.setenv("MCP_TRANSPORT", "streamable-http")
+    server, _, requests, factory = load_server()
+
+    config = server["ServerConfig"].from_environment()
+
+    assert config.api_key is None
+    assert config.api_key_header == "Authorization"
+    assert requests == []
+    factory.assert_not_called()
+
+
+def test_header_only_configuration_is_rejected_for_stdio(load_server, monkeypatch):
+    monkeypatch.delenv("MEALIE_API_KEY")
+    monkeypatch.setenv("MEALIE_API_KEY_HEADER", "Authorization")
+    server, _, requests, factory = load_server()
+
+    with pytest.raises(ValueError, match="MEALIE_API_KEY"):
+        server["ServerConfig"].from_environment()
+    assert requests == []
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("header_name", "header_value", "expected"),
+    [
+        ("Authorization", "Bearer key-one", "key-one"),
+        ("Authorization", "bearer   key-one ", "key-one"),
+        ("X-Mealie-API-Key", "key-one", "key-one"),
+        ("Authorization", "key-one", "key-one"),
+    ],
+)
+def test_request_api_key_accepts_bearer_and_raw_headers(
+    load_server, header_name, header_value, expected
+):
+    server, _, _, _ = load_server()
+    request_context = server["request_ctx"]
+    token = request_context.set(
+        SimpleNamespace(request=SimpleNamespace(headers=httpx.Headers({header_name: header_value})))
+    )
+    try:
+        assert server["_request_api_key"](header_name) == expected
+    finally:
+        request_context.reset(token)
+
+
+@pytest.mark.parametrize(
+    ("header_name", "headers"),
+    [
+        ("Authorization", {}),
+        ("Authorization", {"Authorization": "Bearer"}),
+        ("X-Mealie-API-Key", {"Authorization": "Bearer key-one"}),
+    ],
+)
+def test_request_api_key_rejects_missing_or_empty_headers(load_server, header_name, headers):
+    server, _, _, _ = load_server()
+    request_context = server["request_ctx"]
+    token = request_context.set(
+        SimpleNamespace(request=SimpleNamespace(headers=httpx.Headers(headers)))
+    )
+    try:
+        with pytest.raises(ValueError, match="Missing Mealie API key"):
+            server["_request_api_key"](header_name)
+    finally:
+        request_context.reset(token)
+
+
+def test_header_client_cache_is_bounded_and_evicts_lru_clients(
+    load_header_server, monkeypatch
+):
+    server, _, _ = load_header_server()
+    created = []
+
+    class FakeFetcher:
+        def __init__(self, base_url, api_key):
+            self.base_url = base_url
+            self.api_key = api_key
+            self.closed = False
+            created.append(self)
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setitem(server, "MealieFetcher", FakeFetcher)
+    monkeypatch.setitem(server, "check_mealie_health", lambda _: None)
+    monkeypatch.setitem(server, "HEADER_CLIENT_CACHE_LIMIT", 2)
+    config = server["ServerConfig"](
+        base_url="http://mealie.invalid",
+        api_key_header="Authorization",
+        transport="streamable-http",
+        log_level="WARNING",
+    )
+    provider = server["_ClientProvider"](config)
+    request_context = server["request_ctx"]
+
+    def current_client(api_key):
+        token = request_context.set(
+            SimpleNamespace(
+                request=SimpleNamespace(
+                    headers=httpx.Headers({"Authorization": f"Bearer {api_key}"})
+                )
+            )
+        )
+        try:
+            return provider._current_client()
+        finally:
+            request_context.reset(token)
+
+    with provider.acquire():
+        first = current_client("key-one")
+        second = current_client("key-two")
+        assert current_client("key-one") is first
+        assert not first.closed
+        assert not second.closed
+
+        third = current_client("key-three")
+        assert second.closed
+        assert not first.closed
+        assert not third.closed
+        assert len(provider._header_clients) == 2
+        assert all(
+            secret not in cache_key
+            for cache_key in provider._header_clients
+            for secret in ("key-one", "key-two", "key-three")
+        )
+
+    assert first.closed
+    assert third.closed
+    assert len(created) == 3
+
+
+def test_header_client_cache_expires_idle_clients(load_header_server, monkeypatch):
+    server, _, _ = load_header_server()
+    now = [100.0]
+    created = []
+
+    class FakeFetcher:
+        def __init__(self, base_url, api_key):
+            self.closed = False
+            created.append(self)
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setitem(server, "MealieFetcher", FakeFetcher)
+    monkeypatch.setitem(server, "check_mealie_health", lambda _: None)
+    monkeypatch.setitem(
+        server, "time", SimpleNamespace(monotonic=lambda: now[0])
+    )
+    config = server["ServerConfig"](
+        base_url="http://mealie.invalid",
+        api_key_header="Authorization",
+        transport="streamable-http",
+        log_level="WARNING",
+    )
+    provider = server["_ClientProvider"](config)
+    request_context = server["request_ctx"]
+
+    def current_client(api_key):
+        token = request_context.set(
+            SimpleNamespace(
+                request=SimpleNamespace(
+                    headers=httpx.Headers({"Authorization": f"Bearer {api_key}"})
+                )
+            )
+        )
+        try:
+            return provider._current_client()
+        finally:
+            request_context.reset(token)
+
+    with provider.acquire():
+        first = current_client("key-one")
+        now[0] += server["HEADER_CLIENT_CACHE_TTL_SECONDS"] + 1
+        second = current_client("key-one")
+        assert first.closed
+        assert second is not first
+        assert len(provider._header_clients) == 1
+
+    assert second.closed
+    assert len(created) == 2
 
 
 @pytest.mark.parametrize("value,enabled", [("true", True), ("TRUE", True), ("false", False), ("False", False)])
@@ -363,3 +601,123 @@ async def test_http_sessions_initialize_list_and_call_tools(load_server, monkeyp
     assert sum(req.url.path == "/api/app/about" for req in requests) == 1
     factory.assert_called_once()
     assert mealie_client.is_closed
+
+
+async def test_header_auth_uses_per_request_clients_and_closes_on_shutdown(
+    load_header_server, monkeypatch, caplog
+):
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    monkeypatch.setattr(
+        "sse_starlette.sse.AppStatus.should_exit_event", None, raising=False
+    )
+    server, clients, requests = load_header_server()
+    app = server["mcp"].streamable_http_app()
+
+    async def call_get_recipes(client, headers):
+        request_headers = {
+            "Accept": "application/json, text/event-stream",
+            **headers,
+        }
+        response = await client.post(
+            "/mcp",
+            headers=request_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1"},
+                },
+            },
+        )
+        assert response.status_code == 200
+        response = await client.post(
+            "/mcp",
+            headers=request_headers,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+        assert response.status_code == 202
+        response = await client.post(
+            "/mcp",
+            headers=request_headers,
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        )
+        assert response.status_code == 200
+        response = await client.post(
+            "/mcp",
+            headers=request_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "get_recipes", "arguments": {}},
+            },
+        )
+        assert response.status_code == 200
+        event = next(
+            line[6:]
+            for line in response.text.splitlines()
+            if line.startswith("data: ")
+        )
+        return json.loads(event)
+
+    with caplog.at_level(logging.DEBUG):
+        async with app.router.lifespan_context(app):
+            assert len(clients) == 1
+            assert requests[0].url.path == "/api/app/about"
+            assert "authorization" not in requests[0].headers
+            assert clients[0].is_closed
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://127.0.0.1:8765",
+            ) as client:
+                for token in ("key-one", "key-two", "key-one"):
+                    result = await call_get_recipes(
+                        client, {"Authorization": f"Bearer {token}"}
+                    )
+                    assert "error" not in result
+                    assert result["result"].get("isError") is not True
+
+                missing = await call_get_recipes(client, {})
+                assert missing["result"].get("isError") is True
+                assert "Missing Mealie API key in Authorization header" in json.dumps(
+                    missing
+                )
+
+                invalid = await call_get_recipes(
+                    client, {"Authorization": "Bearer invalid-token"}
+                )
+                assert invalid["result"].get("isError") is True
+                assert "401" in json.dumps(invalid)
+
+        assert all(client.is_closed for client in clients)
+
+    recipe_headers = [
+        request.headers.get("authorization")
+        for request in requests
+        if request.url.path == "/api/recipes"
+    ]
+    assert recipe_headers == [
+        "Bearer key-one",
+        "Bearer key-two",
+        "Bearer key-one",
+    ]
+    assert len(clients) == 4
+    assert "key-one" not in caplog.text
+    assert "key-two" not in caplog.text
+    assert "invalid-token" not in caplog.text
+
+
+async def test_header_auth_startup_failure_closes_healthcheck_client(
+    load_header_server,
+):
+    server, clients, requests = load_header_server(health_status=503)
+    with pytest.raises(httpx.HTTPStatusError):
+        async with server_lifespan(server["mcp"], "streamable-http"):
+            pytest.fail("Unhealthy startup must not enter the running lifespan")
+    assert requests[0].url.path == "/api/app/about"
+    assert "authorization" not in requests[0].headers
+    assert clients[0].is_closed
