@@ -241,7 +241,16 @@ class RecipeIngredientInput(BaseModel):
     """
 
     originalText: Optional[str] = None
-    referencedRecipe: Optional[Dict[str, Any]] = None
+    referencedRecipe: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "Another recipe used as this ingredient (a sub-recipe). Identify it "
+            'by slug or id from get_recipes, e.g. {"slug": "marinara-sauce"}; id '
+            "wins when both are given. Use it instead of food. quantity scales "
+            "the linked recipe: 2 means a double batch. When editing an "
+            "ingredient list, copy existing links from get_recipe to keep them."
+        ),
+    )
     substitutions: Optional[List[Dict[str, Any]]] = None
     # Version-dependent ingredient flags: preserve when supplied, omit when absent.
     isFood: Optional[bool] = None

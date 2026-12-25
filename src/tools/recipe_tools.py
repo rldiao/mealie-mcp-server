@@ -11,6 +11,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import AnyHttpUrl, TypeAdapter
 
 from mealie import MealieFetcher
+from mealie.client import MealieApiError
 from models.recipe import (
     OrganizerRef,
     Recipe,
@@ -119,6 +120,46 @@ def _note_payload(note: RecipeNote) -> Dict[str, str]:
     return {"title": note.title, "text": note.text}
 
 
+def _linked_recipe_key(link: Dict[str, Any]) -> str:
+    """Return the id (preferred) or slug identifying a linked recipe."""
+    key = link.get("id") or link.get("slug")
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError("referencedRecipe needs the id or slug of an existing recipe")
+    return key
+
+
+def _resolve_linked_recipes(
+    mealie: MealieFetcher,
+    changes: Dict[str, Any],
+    current: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Resolve new recipe links to {id, name, slug} before anything is written.
+
+    Mealie links by id only and saves the ingredient unlinked, without an error,
+    when that id does not exist. Links whose id is already on the current recipe
+    are passed through as supplied.
+    """
+    linked_ids = {
+        (ingredient.get("referencedRecipe") or {}).get("id")
+        for ingredient in (current or {}).get("recipeIngredient") or []
+    }
+    resolved: Dict[str, Dict[str, Any]] = {}
+    for ingredient in changes.get("recipeIngredient") or []:
+        link = ingredient.get("referencedRecipe")
+        if link is None or (link.get("id") and link["id"] in linked_ids):
+            continue
+        key = _linked_recipe_key(link)
+        if key not in resolved:
+            try:
+                recipe = mealie.get_recipe(key)
+            except MealieApiError as error:
+                if error.status_code != 404:
+                    raise
+                raise ValueError(f"Linked recipe not found: {key}") from None
+            resolved[key] = {field: recipe[field] for field in ("id", "name", "slug")}
+        ingredient["referencedRecipe"] = dict(resolved[key])
+
+
 def _recipe_changes(
     *,
     ingredients: Optional[List[Union[str, RecipeIngredientInput]]] = None,
@@ -155,6 +196,9 @@ def _recipe_changes(
     if "recipeServings" in changes and not math.isfinite(changes["recipeServings"]):
         raise ValueError("Servings must be finite")
     built_ingredients = [_build_ingredient(i) for i in ingredients or []]
+    for ingredient in built_ingredients:
+        if ingredient.referencedRecipe is not None:
+            _linked_recipe_key(ingredient.referencedRecipe)
     built_instructions = [_build_instruction(i) for i in instructions or []]
     _normalize_references(built_ingredients, built_instructions)
     if ingredients is not None:
@@ -225,6 +269,7 @@ def _create_populated_recipe(
     _require_text(name, "Recipe name")
     if image_url is not None:
         TypeAdapter(AnyHttpUrl).validate_python(image_url)
+    _resolve_linked_recipes(mealie, changes)
     slug = mealie.create_recipe(name)
     with _created_recipe_stage(slug, "fetch"):
         current = mealie.get_recipe(slug)
@@ -395,6 +440,9 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
           note. Use parse_ingredients explicitly for quantity/unit/food.
         - An ingredient object can set quantity, note, title, an existing
           Mealie unit/food (by id and name), and a referenceId for step links.
+          To use another recipe as an ingredient, set referencedRecipe to its
+          slug or id, e.g. {"quantity": 1, "referencedRecipe": {"slug":
+          "marinara-sauce"}}.
         - An instruction string is the step text; an instruction object can
           also carry a summary (heading shown in place of "Step N"), a title
           (section banner above the step), ingredientReferences for
@@ -502,7 +550,9 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 current settings are read first and merged, because Mealie does
                 not reliably preserve toggles left out of a settings PATCH.
             ingredients: Ingredient strings and/or structured objects, as in
-                create_recipe. Replaces the ingredient list when provided.
+                create_recipe. Replaces the ingredient list when provided, so
+                copy each existing referencedRecipe from get_recipe to keep
+                its link.
             instructions: Step strings and/or structured objects, as in
                 create_recipe. Replaces the instruction list when provided.
             notes: Recipe notes, each a text with an optional title. Replaces
@@ -536,6 +586,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 raise ValueError("At least one field must be provided to update")
             if ingredients is not None or instructions is not None:
                 current = mealie.get_recipe(slug)
+                _resolve_linked_recipes(mealie, recipe_data, current)
                 return mealie.update_recipe(
                     slug, _compose_recipe(current, recipe_data)
                 )
