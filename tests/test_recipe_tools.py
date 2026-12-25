@@ -989,3 +989,88 @@ async def test_add_recipe_note_surfaces_write_failure(invoke, fetcher, monkeypat
     monkeypatch.setattr(fetcher, "patch_recipe", reject)
     with pytest.raises(ToolError, match="HTTP 422"):
         await invoke("add_recipe_note", slug="test-recipe", text="x")
+
+
+SAUCE = {
+    "id": "526fd567-ecdc-47c7-95de-c4f41ab18806",
+    "name": "Marinara Sauce",
+    "slug": "marinara-sauce",
+}
+
+
+@pytest.fixture
+def sauce(fetcher):
+    """An existing recipe, retrievable by slug or id like in Mealie."""
+    full = {**fetcher.recipe, **SAUCE, "description": "not part of a link"}
+    for key in (SAUCE["slug"], SAUCE["id"]):
+        fetcher.responses["GET", f"/api/recipes/{key}"] = full
+    return SAUCE
+
+
+@pytest.mark.parametrize("field", ["slug", "id"])
+async def test_create_recipe_links_recipe_as_ingredient(invoke, fetcher, sauce, field):
+    link = {"quantity": 2, "referencedRecipe": {field: sauce[field]}}
+    await invoke("create_recipe", name="Lasagna", ingredients=["noodles", link, link])
+
+    ingredients = fetcher.last("PUT", "/api/recipes/")["json"]["recipeIngredient"]
+    assert ingredients[1:] == [{"quantity": 2, "referencedRecipe": sauce}] * 2
+    # resolved once, before the recipe is created
+    assert [(r["method"], r["url"]) for r in fetcher.requests][:2] == [
+        ("GET", f"/api/recipes/{sauce[field]}"),
+        ("POST", "/api/recipes"),
+    ]
+
+
+async def test_update_recipe_adds_link_and_keeps_existing(invoke, fetcher, sauce):
+    existing = {
+        "quantity": 1,
+        "referencedRecipe": {"id": "existing-id", "slug": "dough", "extra": "kept"},
+    }
+    fetcher.recipe["recipeIngredient"] = [existing]
+    await invoke(
+        "update_recipe",
+        slug="test-recipe",
+        ingredients=[existing, {"referencedRecipe": {"slug": sauce["slug"]}}],
+    )
+
+    ingredients = fetcher.last("PUT", "/api/recipes/")["json"]["recipeIngredient"]
+    assert ingredients == [existing, {"referencedRecipe": sauce}]
+    # an existing link is trusted, not looked up again
+    assert [r["url"] for r in fetcher.requests if r["method"] == "GET"] == [
+        "/api/recipes/test-recipe",
+        "/api/recipes/marinara-sauce",
+    ]
+
+
+@pytest.mark.parametrize(
+    "tool,arguments",
+    [("create_recipe", {"name": "X"}), ("update_recipe", {"slug": "test-recipe"})],
+)
+async def test_unknown_linked_recipe_writes_nothing(invoke, fetcher, tool, arguments):
+    fetcher.fail_on("/api/recipes/missing", status_code=404)
+    with pytest.raises(ToolError, match="Linked recipe not found: missing"):
+        await invoke(
+            tool, ingredients=[{"referencedRecipe": {"slug": "missing"}}], **arguments
+        )
+    assert {r["method"] for r in fetcher.requests} == {"GET"}
+
+
+async def test_linked_recipe_lookup_surfaces_other_failures(invoke, fetcher):
+    fetcher.fail_on("/api/recipes/sauce", status_code=500)
+    with pytest.raises(ToolError, match="HTTP 500"):
+        await invoke(
+            "create_recipe",
+            name="X",
+            ingredients=[{"referencedRecipe": {"slug": "sauce"}}],
+        )
+
+
+@pytest.mark.parametrize("link", [{}, {"name": "Sauce"}, {"slug": " "}, {"id": 5}])
+async def test_linked_recipe_requires_id_or_slug(invoke, fetcher, link):
+    with pytest.raises(ToolError, match="needs the id or slug"):
+        await invoke(
+            "update_recipe",
+            slug="test-recipe",
+            ingredients=[{"referencedRecipe": link}],
+        )
+    assert fetcher.requests == []

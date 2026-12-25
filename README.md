@@ -456,6 +456,27 @@ add_recipe_note(slug="...", title="Storage", text="Keeps 4 days refrigerated.")
 
 Mealie requires a note title but accepts an empty one; `title` defaults to `""`.
 
+### Linking a Recipe as an Ingredient
+
+Set `referencedRecipe` on an ingredient to use another recipe as a sub-recipe.
+Identify it by `slug` or `id`:
+
+```python
+create_recipe(
+    name="Lasagna",
+    ingredients=[
+        "12 lasagna noodles",
+        {"quantity": 1, "referencedRecipe": {"slug": "marinara-sauce"}},
+    ],
+)
+```
+
+`quantity` scales the linked recipe when it is added to a shopping list. Links
+are checked before anything is written, so an unknown recipe is an error instead
+of an ingredient that silently loses its link. `update_recipe` replaces the whole
+ingredient list: copy existing `referencedRecipe` values from `get_recipe` to
+keep them.
+
 ### Parsing Ingredients in Bulk
 
 Resolving ingredients by hand costs one to two `get_foods` / `get_units` calls

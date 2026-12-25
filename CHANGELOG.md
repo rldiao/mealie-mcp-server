@@ -28,6 +28,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Ingredients can link another recipe by `slug` or `id` through `referencedRecipe`
+  in `create_recipe` and `update_recipe`. New links are resolved before any write,
+  and an unknown recipe is rejected; Mealie itself drops such a link silently.
 - Instruction steps accept `durationSeconds`, Mealie's per-step timer (added in
   Mealie 3.30). `create_recipe` and `update_recipe` forward it, and recipe reads
   include it. Previously a step timer was dropped whenever `update_recipe`
