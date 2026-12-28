@@ -28,6 +28,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `MEALIE_AUTH_MODE=oidc` enables interactive OIDC login (authorization code +
+  PKCE) instead of a static `MEALIE_API_KEY`. The server reads the authorization
+  endpoint, client ID, and scope from Mealie's `/api/auth/oauth/native/config`
+  and exchanges the code at `/api/auth/oauth/native/token` (requires Mealie
+  v3.29.0+). stdio opens the system browser automatically; streamable-http adds
+  the `mealie_login` and `mealie_auth_status` tools and disables
+  `stateless_http` so the in-memory session token survives between requests.
+  Tokens are refreshed via `/api/auth/refresh` on 401 (POST, with GET fallback
+  for older Mealie versions) and are never logged. One login per process;
+  per-user tokens for multi-user HTTP deployments are not supported yet.
 - Instruction steps accept `durationSeconds`, Mealie's per-step timer (added in
   Mealie 3.30). `create_recipe` and `update_recipe` forward it, and recipe reads
   include it. Previously a step timer was dropped whenever `update_recipe`

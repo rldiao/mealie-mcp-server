@@ -4,6 +4,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from mealie import MealieFetcher
+from mealie.auth import StaticKeyAuth
 
 
 @pytest.mark.parametrize(
@@ -27,7 +28,7 @@ def test_startup_rejects_invalid_or_malformed_identity(status, payload, version)
     )
     with patch("mealie.client.httpx.Client", return_value=client):
         with pytest.raises((ValueError, httpx.HTTPStatusError)):
-            MealieFetcher("http://mealie.invalid", "synthetic")
+            MealieFetcher("http://mealie.invalid", StaticKeyAuth("synthetic"))
     assert client.is_closed
 
 
@@ -41,6 +42,6 @@ def test_valid_identity_keeps_existing_user_role_policy(admin, version):
         ),
     )
     with patch("mealie.client.httpx.Client", return_value=client):
-        backend = MealieFetcher("http://mealie.invalid", "synthetic")
+        backend = MealieFetcher("http://mealie.invalid", StaticKeyAuth("synthetic"))
     assert not client.is_closed
     backend.close()

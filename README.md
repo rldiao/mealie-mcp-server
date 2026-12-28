@@ -96,12 +96,53 @@ your instance details. Never commit your API key.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `MEALIE_BASE_URL` | Required | Mealie base URL, including protocol and port if needed |
-| `MEALIE_API_KEY` | Required | API key from your Mealie account settings |
+| `MEALIE_API_KEY` | Required unless `MEALIE_AUTH_MODE=oidc` | API key from your Mealie account settings |
+| `MEALIE_AUTH_MODE` | `api_key` | `api_key` (static token) or `oidc` (interactive browser login) |
+| `MEALIE_OIDC_REDIRECT_URI` | `http://127.0.0.1:<port>/auth/callback` | OAuth redirect URI; set to the externally reachable callback URL in containers |
+| `MEALIE_OIDC_CALLBACK_HOST` | `127.0.0.1` | Bind address of the login callback listener; use `0.0.0.0` in containers |
+| `MEALIE_OIDC_CALLBACK_PORT` | `0` (ephemeral) | Callback listener port, from 0 to 65535 |
+| `MEALIE_OIDC_LOGIN_TIMEOUT` | `300` | Seconds to wait for the browser login |
+| `MEALIE_OIDC_AUTHORIZATION_ENDPOINT` | from Mealie | Override the authorization endpoint from `/api/auth/oauth/native/config` |
+| `MEALIE_OIDC_CLIENT_ID` | from Mealie | Override the client ID from `/api/auth/oauth/native/config` |
+| `MEALIE_OIDC_SCOPE` | from Mealie | Override the scope from `/api/auth/oauth/native/config` |
 | `MEALIE_ENABLE_AI_IMPORT` | `false` | Opt in to AI recipe import; accepts `true`/`false` (case-insensitive) |
 | `MCP_TRANSPORT` | `stdio` | `stdio`, `streamable-http`, or legacy `sse` |
 | `MCP_HOST` | `127.0.0.1` | HTTP bind address; use `0.0.0.0` in containers |
 | `MCP_PORT` | `8765` | HTTP port, from 1 to 65535 |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` |
+
+### OIDC session login
+
+Instead of a static API key, `MEALIE_AUTH_MODE=oidc` signs you in through your
+identity provider in a browser and exchanges the authorization code for a
+Mealie-issued session token (authorization code + PKCE). Prerequisites:
+
+- Mealie **v3.29.0 or newer** with OIDC configured. The server reads the
+  authorization endpoint, client ID, and scope from Mealie's
+  `GET /api/auth/oauth/native/config` endpoint and exchanges the code at
+  `POST /api/auth/oauth/native/token`. If your provider requires a confidential
+  native client, set `OIDC_NATIVE_CONFIDENTIAL=false` on the Mealie side to use
+  public PKCE clients.
+- The redirect URI must be allowed for the OIDC client at your provider.
+
+How it runs:
+
+- **stdio (local):** the server opens your system browser automatically and
+  waits (default 300 s) for the login before starting. No API key needed.
+- **streamable-http / Docker:** the server cannot open a browser on your
+  machine. Two additional tools appear: `mealie_login` returns an
+  `authorize_url` for you to open, and `mealie_auth_status` reports
+  `not_started`/`pending`/`authenticated`/`error`/`expired` so you can poll
+  until the login completes. Other tools fail with a login hint until then.
+  Set `MEALIE_OIDC_CALLBACK_HOST=0.0.0.0`, publish the callback port, and set
+  `MEALIE_OIDC_REDIRECT_URI` to the URL your provider can reach (most providers
+  require HTTPS except for loopback, so put a reverse proxy in front).
+  `stateless_http` is switched off automatically in this mode so the session
+  token survives between requests.
+
+The session token is held in memory only, refreshed via `/api/auth/refresh`
+when a request returns 401, and never logged. One login per server process;
+per-user tokens for multi-user HTTP deployments are not supported yet.
 
 ## Remote Access
 
