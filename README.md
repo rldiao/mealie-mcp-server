@@ -120,10 +120,22 @@ Mealie-issued session token (authorization code + PKCE). Prerequisites:
 - Mealie **v3.29.0 or newer** with OIDC configured. The server reads the
   authorization endpoint, client ID, and scope from Mealie's
   `GET /api/auth/oauth/native/config` endpoint and exchanges the code at
-  `POST /api/auth/oauth/native/token`. If your provider requires a confidential
-  native client, set `OIDC_NATIVE_CONFIDENTIAL=false` on the Mealie side to use
-  public PKCE clients.
-- The redirect URI must be allowed for the OIDC client at your provider.
+  `POST /api/auth/oauth/native/token`. **No Mealie-side change is needed**:
+  the exchange reuses the same confidential OIDC client and
+  `OIDC_CLIENT_SECRET` as the web login, so `OIDC_NATIVE_CONFIDENTIAL` stays
+  at its default `true`. Only use `OIDC_NATIVE_CONFIDENTIAL=false` together
+  with a separate `OIDC_NATIVE_CLIENT_ID` when you have a dedicated public
+  client registration (e.g. Google/Microsoft).
+- At your identity provider, the MCP server's redirect URI must be registered
+  on the **same OIDC client** Mealie uses (the `client_id` returned by
+  native/config); Mealie's own callback URI stays unchanged. Providers match
+  redirect URIs exactly, so use a fixed port
+  (`MEALIE_OIDC_CALLBACK_PORT=8766` plus matching `MEALIE_OIDC_REDIRECT_URI`)
+  instead of an ephemeral one. Example for Authelia (`configuration.yml`):
+  add `http://127.0.0.1:8766/auth/callback` to the `redirect_uris` list of
+  the `mealie` client under `identity_providers.oidc.clients`, and make sure
+  its `scopes` include what native/config returns (e.g.
+  `openid email profile groups`).
 
 How it runs:
 
