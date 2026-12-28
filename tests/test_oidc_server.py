@@ -18,6 +18,10 @@ ENV_NAMES = (
     "MEALIE_OIDC_CLIENT_ID",
     "MEALIE_OIDC_SCOPE",
     "MCP_TRANSPORT",
+    "MCP_OAUTH_ENABLED",
+    "MCP_OAUTH_ISSUER",
+    "MCP_OAUTH_ACCESS_TOKEN_TTL",
+    "MCP_OAUTH_SCOPES",
 )
 
 
@@ -138,3 +142,67 @@ def test_importing_server_module_reads_no_configuration(clean_env):
     # create_server() without config must not touch the environment.
     discovered = create_server()
     assert discovered is not None
+
+
+# -- MCP-OAuth configuration ---------------------------------------------------
+
+
+def _enable_oauth(clean_env):
+    clean_env.setenv("MEALIE_AUTH_MODE", "oidc")
+    clean_env.setenv("MCP_TRANSPORT", "streamable-http")
+    clean_env.setenv("MCP_OAUTH_ENABLED", "true")
+    clean_env.setenv("MCP_OAUTH_ISSUER", "https://mcp.invalid")
+
+
+def test_oauth_config_parsed(clean_env):
+    _enable_oauth(clean_env)
+    clean_env.setenv("MCP_OAUTH_ACCESS_TOKEN_TTL", "600")
+    clean_env.setenv("MCP_OAUTH_SCOPES", "mcp read")
+    config = ServerConfig.from_environment()
+    assert config.mcp_oauth_enabled is True
+    assert config.mcp_oauth_issuer == "https://mcp.invalid"
+    assert config.mcp_oauth_access_token_ttl == 600
+    assert config.mcp_oauth_scopes == "mcp read"
+
+
+def test_oauth_defaults_disabled(clean_env):
+    clean_env.setenv("MEALIE_API_KEY", "k")
+    config = ServerConfig.from_environment()
+    assert config.mcp_oauth_enabled is False
+    assert config.mcp_oauth_access_token_ttl == 3600
+
+
+def test_oauth_requires_oidc_mode(clean_env):
+    clean_env.setenv("MCP_OAUTH_ENABLED", "true")
+    clean_env.setenv("MCP_OAUTH_ISSUER", "https://mcp.invalid")
+    clean_env.setenv("MEALIE_API_KEY", "k")
+    with pytest.raises(ValueError, match="MEALIE_AUTH_MODE=oidc"):
+        ServerConfig.from_environment()
+
+
+def test_oauth_requires_http_transport(clean_env):
+    _enable_oauth(clean_env)
+    clean_env.setenv("MCP_TRANSPORT", "stdio")
+    with pytest.raises(ValueError, match="HTTP transport"):
+        ServerConfig.from_environment()
+
+
+def test_oauth_requires_issuer(clean_env):
+    _enable_oauth(clean_env)
+    clean_env.delenv("MCP_OAUTH_ISSUER")
+    with pytest.raises(ValueError, match="MCP_OAUTH_ISSUER"):
+        ServerConfig.from_environment()
+
+
+def test_oauth_rejects_invalid_ttl(clean_env):
+    _enable_oauth(clean_env)
+    clean_env.setenv("MCP_OAUTH_ACCESS_TOKEN_TTL", "0")
+    with pytest.raises(ValueError, match="MCP_OAUTH_ACCESS_TOKEN_TTL"):
+        ServerConfig.from_environment()
+
+
+def test_oauth_rejects_invalid_enabled_flag(clean_env):
+    clean_env.setenv("MEALIE_API_KEY", "k")
+    clean_env.setenv("MCP_OAUTH_ENABLED", "yes")
+    with pytest.raises(ValueError, match="MCP_OAUTH_ENABLED"):
+        ServerConfig.from_environment()

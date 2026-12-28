@@ -22,10 +22,11 @@ import hashlib
 import logging
 import secrets
 import threading
+import time
 import webbrowser
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
@@ -92,9 +93,25 @@ class OidcSessionAuth:
         self._server: Optional[ThreadingHTTPServer] = None
         self._server_thread: Optional[threading.Thread] = None
         self._port = 0
+        self._pending_since: Optional[float] = None
+        self._post_login_handler: Optional[Callable[[bool], Optional[str]]] = None
 
     def __repr__(self) -> str:  # never leak tokens or verifier material
         return f"OidcSessionAuth(status={self._status!r})"
+
+    def set_post_login_handler(
+        self, handler: Optional[Callable[[bool], Optional[str]]]
+    ) -> None:
+        """Register a hook that runs after each login attempt.
+
+        The hook receives ``True`` on success and ``False`` on failure and may
+        return a URL; when it does, the callback answers with a 302 redirect to
+        that URL instead of the default text page (used by MCP-OAuth to send
+        the browser back to the OAuth client). Passing ``None`` restores the
+        default behavior.
+        """
+        with self._lock:
+            self._post_login_handler = handler
 
     # -- discovery ---------------------------------------------------------
 
@@ -205,9 +222,40 @@ class OidcSessionAuth:
             logger.error(
                 {"operation": "OIDC code exchange", "error_type": type(error).__name__}
             )
-            self._respond(handler, 502, "Login failed. Return to your MCP client.")
+            self._finish_login_response(handler, success=False)
             return
-        self._respond(handler, 200, "Login successful. You can close this window.")
+        self._finish_login_response(handler, success=True)
+
+    def _finish_login_response(
+        self, handler: BaseHTTPRequestHandler, *, success: bool
+    ) -> None:
+        redirect: Optional[str] = None
+        with self._lock:
+            hook = self._post_login_handler
+        if hook is not None:
+            try:
+                redirect = hook(success)
+            except Exception as error:
+                logger.error(
+                    {
+                        "operation": "OIDC post-login redirect",
+                        "error_type": type(error).__name__,
+                    }
+                )
+        if redirect:
+            self._respond_redirect(handler, redirect)
+        elif success:
+            self._respond(handler, 200, "Login successful. You can close this window.")
+        else:
+            self._respond(handler, 502, "Login failed. Return to your MCP client.")
+
+    @staticmethod
+    def _respond_redirect(handler: BaseHTTPRequestHandler, url: str) -> None:
+        handler.send_response(302)
+        handler.send_header("Location", url)
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
 
     def _exchange_code(self, code: str, verifier: str, nonce: Optional[str]) -> None:
         payload: Dict[str, Any] = {
@@ -239,17 +287,35 @@ class OidcSessionAuth:
 
     # -- public flow ---------------------------------------------------------
 
+    def _login_in_progress_locked(self) -> bool:
+        """True while a login is pending and has not timed out. Lock held."""
+        return (
+            self._status == "pending"
+            and self._pending_since is not None
+            and time.time() - self._pending_since < self._settings.login_timeout
+        )
+
+    def login_in_progress(self) -> bool:
+        """Whether a browser login is currently pending (and not timed out)."""
+        with self._lock:
+            return self._login_in_progress_locked()
+
     def authorization_url(self) -> str:
         """Start a login attempt and return the URL the user must open."""
         config = self._native_config_values()
         self._ensure_listener()
         with self._lock:
+            if self._login_in_progress_locked():
+                raise AuthError(
+                    "OIDC login already in progress; wait for it to finish or time out"
+                )
             self._state = secrets.token_urlsafe(24)
             self._nonce = secrets.token_urlsafe(24)
             self._verifier = generate_code_verifier()
             self._completed.clear()
             self._status = "pending"
             self._detail = ""
+            self._pending_since = time.time()
             state, nonce, verifier = self._state, self._nonce, self._verifier
         params = {
             "response_type": "code",
@@ -273,6 +339,11 @@ class OidcSessionAuth:
         logger.info({"operation": "Waiting for OIDC login in browser"})
         webbrowser.open(url)
         if not self.wait_until_complete():
+            with self._lock:
+                # Allow a fresh attempt instead of blocking on a stale pending
+                # login (e.g. the user closed the browser window).
+                self._status = "error"
+                self._detail = "OIDC login timed out"
             raise AuthError("OIDC login timed out")
         with self._lock:
             status = self._status

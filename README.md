@@ -105,6 +105,10 @@ your instance details. Never commit your API key.
 | `MEALIE_OIDC_AUTHORIZATION_ENDPOINT` | from Mealie | Override the authorization endpoint from `/api/auth/oauth/native/config` |
 | `MEALIE_OIDC_CLIENT_ID` | from Mealie | Override the client ID from `/api/auth/oauth/native/config` |
 | `MEALIE_OIDC_SCOPE` | from Mealie | Override the scope from `/api/auth/oauth/native/config` |
+| `MCP_OAUTH_ENABLED` | `false` | `true` enables MCP-OAuth (automatic browser login in VS Code); requires `MEALIE_AUTH_MODE=oidc` and an HTTP transport |
+| `MCP_OAUTH_ISSUER` | Required when enabled | Public base URL of this server (HTTPS in production); used for OAuth discovery metadata |
+| `MCP_OAUTH_ACCESS_TOKEN_TTL` | `3600` | Access token lifetime in seconds |
+| `MCP_OAUTH_SCOPES` | `mcp` | Space-separated scopes offered during client registration |
 | `MEALIE_ENABLE_AI_IMPORT` | `false` | Opt in to AI recipe import; accepts `true`/`false` (case-insensitive) |
 | `MCP_TRANSPORT` | `stdio` | `stdio`, `streamable-http`, or legacy `sse` |
 | `MCP_HOST` | `127.0.0.1` | HTTP bind address; use `0.0.0.0` in containers |
@@ -155,6 +159,29 @@ How it runs:
 The session token is held in memory only, refreshed via `/api/auth/refresh`
 when a request returns 401, and never logged. One login per server process;
 per-user tokens for multi-user HTTP deployments are not supported yet.
+
+### MCP-OAuth (automatic browser login in VS Code)
+
+With `MCP_OAUTH_ENABLED=true` (plus `MEALIE_AUTH_MODE=oidc`, an HTTP transport,
+and `MCP_OAUTH_ISSUER` set to the server's public URL), the server speaks the
+standard MCP authorization flow instead of the manual login tools:
+
+1. VS Code calls the MCP endpoint without a token and receives
+   `401` + `WWW-Authenticate` pointing to the protected-resource metadata.
+2. VS Code discovers this server as authorization server, registers itself
+   (dynamic client registration), and opens the system browser itself.
+3. The server redirects the browser to Authelia; after login it exchanges the
+   code at Mealie and redirects back to VS Code with an authorization code.
+4. VS Code exchanges that code (PKCE) for an access/refresh token and calls
+   the MCP endpoint with `Authorization: Bearer …`. Expired tokens are
+   refreshed by VS Code automatically.
+
+No agent tool call is needed for authentication; `mealie_login` and
+`mealie_auth_status` are not registered in this mode. Tokens are opaque,
+held in memory only, and never logged; a server restart invalidates them and
+VS Code simply starts the flow again. Single-user like the manual OIDC mode:
+all tokens refer to the same process-wide Mealie session. The Authelia and
+Mealie prerequisites from the section above are unchanged.
 
 ## Remote Access
 

@@ -6,10 +6,17 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
 
 from dotenv import load_dotenv
+from mcp.server.auth.provider import ProviderTokenVerifier
+from mcp.server.auth.settings import (
+    AuthSettings,
+    ClientRegistrationOptions,
+    RevocationOptions,
+)
 from mcp.server.fastmcp import FastMCP
 
 from mealie import MealieFetcher
 from mealie.auth import AuthProvider, StaticKeyAuth
+from mealie.mcp_oauth import MealieOAuthProvider
 from mealie.oidc import OidcSessionAuth, OidcSettings
 from prompts import register_prompts
 from tools import register_ai_import_tools, register_all_tools, register_auth_tools
@@ -35,6 +42,10 @@ class ServerConfig:
     oidc_authorization_endpoint: Optional[str] = None
     oidc_client_id: Optional[str] = None
     oidc_scope: Optional[str] = None
+    mcp_oauth_enabled: bool = False
+    mcp_oauth_issuer: Optional[str] = None
+    mcp_oauth_access_token_ttl: int = 3600
+    mcp_oauth_scopes: str = "mcp"
 
     @classmethod
     def from_environment(cls) -> "ServerConfig":
@@ -78,6 +89,31 @@ class ServerConfig:
             raise ValueError("MEALIE_OIDC_LOGIN_TIMEOUT must be a positive integer") from None
         if oidc_login_timeout <= 0:
             raise ValueError("MEALIE_OIDC_LOGIN_TIMEOUT must be a positive integer")
+        oauth_enabled_raw = os.getenv("MCP_OAUTH_ENABLED", "false").strip().lower()
+        if oauth_enabled_raw not in ("true", "false"):
+            raise ValueError("MCP_OAUTH_ENABLED must be true or false")
+        mcp_oauth_enabled = oauth_enabled_raw == "true"
+        mcp_oauth_issuer = os.getenv("MCP_OAUTH_ISSUER") or None
+        if mcp_oauth_enabled:
+            if auth_mode != "oidc":
+                raise ValueError("MCP_OAUTH_ENABLED requires MEALIE_AUTH_MODE=oidc")
+            if transport == "stdio":
+                raise ValueError(
+                    "MCP_OAUTH_ENABLED requires an HTTP transport "
+                    "(streamable-http or sse)"
+                )
+            if not mcp_oauth_issuer:
+                raise ValueError(
+                    "MCP_OAUTH_ISSUER must be set when MCP_OAUTH_ENABLED=true"
+                )
+        try:
+            mcp_oauth_access_token_ttl = int(os.getenv("MCP_OAUTH_ACCESS_TOKEN_TTL", "3600"))
+        except ValueError:
+            raise ValueError(
+                "MCP_OAUTH_ACCESS_TOKEN_TTL must be a positive integer"
+            ) from None
+        if mcp_oauth_access_token_ttl <= 0:
+            raise ValueError("MCP_OAUTH_ACCESS_TOKEN_TTL must be a positive integer")
         level = logging.getLevelNamesMapping().get(
             os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO
         )
@@ -101,6 +137,10 @@ class ServerConfig:
             or None,
             oidc_client_id=os.getenv("MEALIE_OIDC_CLIENT_ID") or None,
             oidc_scope=os.getenv("MEALIE_OIDC_SCOPE") or None,
+            mcp_oauth_enabled=mcp_oauth_enabled,
+            mcp_oauth_issuer=mcp_oauth_issuer,
+            mcp_oauth_access_token_ttl=mcp_oauth_access_token_ttl,
+            mcp_oauth_scopes=os.getenv("MCP_OAUTH_SCOPES", "mcp"),
         )
 
 
@@ -196,6 +236,8 @@ class _MealieServer(FastMCP):
         self.client_provider = _ClientProvider(config)
         self._ai_import_registered = False
         self._auth_registered = False
+        self._oauth_configured = False
+        self._oauth_provider: MealieOAuthProvider | None = None
 
         @asynccontextmanager
         async def lifespan(_: FastMCP) -> AsyncIterator[dict[str, MealieFetcher]]:
@@ -218,9 +260,61 @@ class _MealieServer(FastMCP):
         if config.enable_ai_import and not self._ai_import_registered:
             register_ai_import_tools(self, self.client_provider)
             self._ai_import_registered = True
-        if config.auth_mode == "oidc" and not self._auth_registered:
+        if (
+            config.auth_mode == "oidc"
+            and not config.mcp_oauth_enabled
+            and not self._auth_registered
+        ):
             register_auth_tools(self, self.client_provider)
             self._auth_registered = True
+
+    def _configure_oauth(self) -> None:
+        """Wire MCP-OAuth at call time, never at import time (AGENTS.md).
+
+        FastMCP validates auth arguments only in ``__init__``; setting them
+        here before the ASGI app is built is safe because ``streamable_http_app``
+        and ``sse_app`` read them when constructing routes and middleware.
+        """
+        if self._oauth_configured:
+            return
+        config = self.client_provider.configuration()
+        if not config.mcp_oauth_enabled:
+            return
+        auth = self.client_provider.auth_provider()
+        if not isinstance(auth, OidcSessionAuth):
+            raise ValueError("MCP_OAUTH_ENABLED requires MEALIE_AUTH_MODE=oidc")
+        if not config.mcp_oauth_issuer:
+            raise ValueError("MCP_OAUTH_ISSUER must be set when MCP_OAUTH_ENABLED=true")
+        issuer = config.mcp_oauth_issuer.rstrip("/")
+        scopes = [scope for scope in config.mcp_oauth_scopes.split() if scope]
+        resource_path = (
+            self.settings.streamable_http_path
+            if config.transport == "streamable-http"
+            else self.settings.sse_path
+        )
+        provider = MealieOAuthProvider(
+            auth, access_token_ttl=config.mcp_oauth_access_token_ttl
+        )
+        self.settings.auth = AuthSettings(
+            issuer_url=issuer,
+            resource_server_url=f"{issuer}{resource_path}",
+            client_registration_options=ClientRegistrationOptions(
+                enabled=True,
+                valid_scopes=scopes or None,
+                default_scopes=scopes or None,
+            ),
+            revocation_options=RevocationOptions(enabled=True),
+            required_scopes=[],
+            # Tokens are opaque and only ever issued by this provider; the
+            # resource indicator is stored on tokens but not enforced so
+            # clients that do not send one are not locked out.
+            validate_token_resource=False,
+        )
+        self._auth_server_provider = provider
+        self._token_verifier = ProviderTokenVerifier(provider)
+        self._oauth_provider = provider
+        self._oauth_configured = True
+        logger.info({"operation": "MCP-OAuth enabled"})
 
     def _apply_auth_transport_settings(self) -> None:
         config = self.client_provider.configuration()
@@ -234,6 +328,7 @@ class _MealieServer(FastMCP):
     def run(self, transport: Transport = "stdio", mount_path: str | None = None) -> None:
         config = self.client_provider.configuration()
         self._configure_optional_tools()
+        self._configure_oauth()
         self._apply_auth_transport_settings()
         self.settings.host = config.host
         self.settings.port = config.port
@@ -267,10 +362,12 @@ class _MealieServer(FastMCP):
         return app
 
     def streamable_http_app(self):
+        self._configure_oauth()
         self._apply_auth_transport_settings()
         return self._application_lifespan(super().streamable_http_app())
 
     def sse_app(self, mount_path: str | None = None):
+        self._configure_oauth()
         self._apply_auth_transport_settings()
         return self._application_lifespan(super().sse_app(mount_path))
 

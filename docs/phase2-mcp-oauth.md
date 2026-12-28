@@ -1,7 +1,40 @@
 # Phase 2: MCP-OAuth (automatischer Browser-Auth-Flow in VS Code)
 
-Status: Plan (verifiziert gegen MCP-SDK 1.30.0 im Repo). Baut auf Phase 1
-(`feat/oidc-session-auth`, `OidcSessionAuth`) auf.
+Status: **implementiert auf `feat/oidc-session-auth`** (Commits ab
+`feat: add MCP-OAuth authorization server flow`). 785 Tests grün
+(761 Bestand + 24 neu), `ruff check` sauber. Der komplette Flow ist im
+Integrationstest gegen die echte FastMCP-ASGI-App nachgewiesen
+(`tests/test_mcp_oauth_flow.py`): 401 + `WWW-Authenticate` → Discovery →
+DCR → Authorize-Redirect → Callback → Code → Token (PKCE) → Bearer-Zugriff
+auf `/mcp` → Refresh-Rotation → Revocation.
+
+## Implementation notes (Abweichungen/Ergänzungen zum Plan)
+
+- **D6 geändert:** `validate_token_resource=False` statt `True`. Begründung:
+  Clients ohne RFC-8707-`resource`-Indicator würden sonst ausgeschlossen;
+  die Tokens sind opak und werden ausschließlich von diesem Provider
+  ausgestellt. `resource` wird weiterhin am Token gespeichert.
+- **SDK-Eigenheit Revocation:** `RevocationRequest.client_secret` ist im SDK
+  required-nullable; Public Clients müssen ein leeres `client_secret`
+  mitschicken, sonst 400 (Handler validiert vor dem Provider-Aufruf).
+  Im Integrationstest entsprechend gesendet; als Interop-Punkt für den
+  echten VS-Code-Test notiert.
+- **Issuer-Validierung:** Das SDK akzeptiert Plain-HTTP nur für
+  Loopback-Issuer (`validate_issuer_url`); Produktion braucht HTTPS
+  (`MCP_OAUTH_ISSUER`).
+- **Pending-Login-Schutz:** statt starrer Blockade gibt es
+  `OidcSessionAuth.login_in_progress()` mit Timeout-Berücksichtigung;
+  verwaiste Pending Grants (abgebrochener Login) werden beim nächsten
+  `authorize` aufgeräumt, damit ein Abbruch nicht dauerhaft blockiert.
+- **Verdrahtung:** `AuthSettings`/`auth_server_provider`/`token_verifier`
+  werden zur Laufzeit in `_configure_oauth()` gesetzt (nie beim Import);
+  FastMCP mountet Routen/Middleware daraus beim App-Bau.
+- **Dateien:** neu `src/mealie/mcp_oauth.py`,
+  `tests/test_mcp_oauth.py` (14 Tests), `tests/test_mcp_oauth_flow.py`
+  (3 Integrationstests); erweitert `src/mealie/oidc.py` (Post-Login-Hook,
+  Pending-Schutz), `src/server.py` (Config + Verdrahtung),
+  `tests/test_oidc_server.py` (+7 Config-Tests), README, `.env.template`,
+  CHANGELOG.
 
 ## Ziel
 
