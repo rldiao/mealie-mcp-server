@@ -1,0 +1,72 @@
+# MCP-Server (mealie-mcp-server) für den HeimServer hinter NPM 2.
+#
+# Start im Repo-Root:
+#   docker compose up -d --build
+#   docker compose logs -f mealie-mcp-server
+#
+# Voraussetzung für das NPM-Relay: NPM 2 muss dasselbe Docker-Netz erreichen.
+# Einmalig: docker network connect mcp-proxy <npm2-container>
+# (Falls NPM 2 direkt auf dem Host installiert ist statt in Docker, siehe
+# den auskommentierten ports-Block unten und nutze 127.0.0.1 in NPM.)
+
+services:
+  mealie-mcp-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mealie-mcp-server
+    restart: unless-stopped
+    environment:
+      # Mealie-Instanz (öffentlich erreichbar, wie bisher)
+      MEALIE_BASE_URL: https://mealie.example.com
+      MEALIE_AUTH_MODE: oidc
+      # MEALIE_API_KEY ist im oidc-Modus nicht erforderlich
+      LOG_LEVEL: INFO
+      MEALIE_ENABLE_AI_IMPORT: "false"
+
+      # MCP-HTTP-Endpunkt (VS Code + OAuth-Endpunkte)
+      MCP_TRANSPORT: streamable-http
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8765"
+
+      # OIDC-Callback-Listener (Rücksprung von Authelia)
+      MEALIE_OIDC_CALLBACK_HOST: 0.0.0.0
+      MEALIE_OIDC_CALLBACK_PORT: "8766"
+      MEALIE_OIDC_REDIRECT_URI: https://mcp.example.com/auth/callback
+
+      # MCP-OAuth: VS Code fährt den Browser-Login selbst
+      MCP_OAUTH_ENABLED: "true"
+      MCP_OAUTH_ISSUER: https://mcp.example.com
+      MCP_OAUTH_SCOPES: mcp
+      MCP_OAUTH_ACCESS_TOKEN_TTL: "3600"
+
+      # Persistente OAuth-Client-Registry (überlebt Container-Neustarts).
+      # /data ist als Volume gemountet (siehe unten).
+      MCP_OAUTH_CLIENT_STORE: /data/oauth-clients.json
+
+      # Alternativ zur environment-Liste: eigene Werte in .env pflegen und
+      #   env_file:
+      #     - .env
+      # ergänzen, dann die doppelten Zeilen oben entfernen.
+
+    volumes:
+      - mcp-oauth-data:/data
+
+    networks:
+      - mcp-proxy
+
+    # An 127.0.0.1 gebunden: nicht ins LAN exponiert, aber auf dem HeimServer
+    # lokal testbar (curl http://127.0.0.1:8765/mcp) und für NPM 2 direkt auf
+    # dem Host nutzbar. Laeuft NPM 2 als Container, nutze stattdessen den
+    # Container-Namen im Netz mcp-proxy (siehe oben).
+    # Laeuft NPM 2 auf einem anderen Geraet im LAN, Bindung auf 0.0.0.0 ändern.
+    ports:
+      - "127.0.0.1:8765:8765"
+      - "127.0.0.1:8766:8766"
+
+networks:
+  mcp-proxy:
+    name: mcp-proxy
+
+volumes:
+  mcp-oauth-data:
