@@ -1,0 +1,48 @@
+# Unraid-Variante: Image wird VORHER im Terminal gebaut, Container dann in der UI
+# aufgesetzt (oder diese Datei in ein Compose-Plugin der Unraid-UI einfuegen).
+#
+#   cd /mnt/user/appdata/mealie-mcp-server
+#   git checkout feat/oidc-session-auth
+#   docker build -t mealie-mcp-server:latest .
+#   docker network create mcp-proxy 2>/dev/null || true
+#
+# Bewusst KEIN build:-Block: Compose-Plugins in der Unraid-UI und die native
+# Docker-UI erwarten ein fertiges Image. Die environment-Werte entsprechen
+# der docker-compose.yml im Repo-Root.
+
+services:
+  mealie-mcp-server:
+    image: mealie-mcp-server:latest
+    container_name: mealie-mcp-server
+    restart: unless-stopped
+    environment:
+      MEALIE_BASE_URL: https://mealie.example.com
+      MEALIE_AUTH_MODE: oidc
+      LOG_LEVEL: INFO
+      MEALIE_ENABLE_AI_IMPORT: "false"
+      MCP_TRANSPORT: streamable-http
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8765"
+      MEALIE_OIDC_CALLBACK_HOST: 0.0.0.0
+      MEALIE_OIDC_CALLBACK_PORT: "8766"
+      MEALIE_OIDC_REDIRECT_URI: https://mcp.example.com/auth/callback
+      MCP_OAUTH_ENABLED: "true"
+      MCP_OAUTH_ISSUER: https://mcp.example.com
+      MCP_OAUTH_SCOPES: mcp
+      MCP_OAUTH_ACCESS_TOKEN_TTL: "3600"
+      MCP_OAUTH_CLIENT_STORE: /data/oauth-clients.json
+    volumes:
+      # Unraid-appdata-Pfad; in der UI als Host-Pfad eintragen
+      - /mnt/user/appdata/mealie-mcp/data:/data
+    ports:
+      # Die native Unraid-UI bildet keine Bindung an 127.0.0.1 ab; die Ports
+      # sind damit im Heimnetz sichtbar. Nur noetig, wenn NPM 2 nicht im Netz
+      # mcp-proxy laeuft; sonst kann dieser Block entfallen.
+      - "8765:8765"
+      - "8766:8766"
+    networks:
+      - mcp-proxy
+
+networks:
+  mcp-proxy:
+    name: mcp-proxy
