@@ -49,7 +49,7 @@ def _client_respond(request: httpx.Request) -> httpx.Response:
 
 
 @pytest.fixture
-def oauth_app(monkeypatch):
+def oauth_app(monkeypatch, tmp_path):
     """Real FastMCP app with mocked Mealie/IdP HTTP layers."""
     oidc_http = httpx.Client(
         base_url="http://mealie.invalid", transport=httpx.MockTransport(_oidc_respond)
@@ -70,6 +70,7 @@ def oauth_app(monkeypatch):
         transport="streamable-http",
         mcp_oauth_enabled=True,
         mcp_oauth_issuer=ISSUER,
+        mcp_oauth_client_store=str(tmp_path / "oauth-clients.json"),
     )
     server = create_server(config)
     app = server.streamable_http_app()

@@ -113,6 +113,24 @@ async def test_register_and_get_client(provider_factory):
     assert await provider.get_client("unknown") is None
 
 
+async def test_client_registry_survives_restart(provider_factory, tmp_path):
+    """A new provider instance on the same store file must know the client.
+
+    This is the fix for 'Client ID not found' after a server restart while
+    VS Code keeps using its stored client_id.
+    """
+    store = str(tmp_path / "oauth-clients.json")
+    respond = _config_then_token(_ok_token)
+    first = provider_factory(respond, client_store_path=store)
+    await first.register_client(_client())
+
+    restarted = provider_factory(respond, client_store_path=store)
+    loaded = await restarted.get_client("client-1")
+    assert loaded is not None
+    assert loaded.client_id == "client-1"
+    assert str(loaded.redirect_uris[0]) == CLIENT_REDIRECT
+
+
 # -- authorize / pending grants ------------------------------------------------
 
 

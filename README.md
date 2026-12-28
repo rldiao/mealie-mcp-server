@@ -109,6 +109,7 @@ your instance details. Never commit your API key.
 | `MCP_OAUTH_ISSUER` | Required when enabled | Public base URL of this server (HTTPS in production); used for OAuth discovery metadata |
 | `MCP_OAUTH_ACCESS_TOKEN_TTL` | `3600` | Access token lifetime in seconds |
 | `MCP_OAUTH_SCOPES` | `mcp` | Space-separated scopes offered during client registration |
+| `MCP_OAUTH_CLIENT_STORE` | `~/.mealie-mcp/oauth-clients.json` | File for the persistent client registry, so restarts do not invalidate the client_id stored by VS Code; on Docker point it at a volume |
 | `MEALIE_ENABLE_AI_IMPORT` | `false` | Opt in to AI recipe import; accepts `true`/`false` (case-insensitive) |
 | `MCP_TRANSPORT` | `stdio` | `stdio`, `streamable-http`, or legacy `sse` |
 | `MCP_HOST` | `127.0.0.1` | HTTP bind address; use `0.0.0.0` in containers |
@@ -179,9 +180,12 @@ standard MCP authorization flow instead of the manual login tools:
 No agent tool call is needed for authentication; `mealie_login` and
 `mealie_auth_status` are not registered in this mode. Tokens are opaque,
 held in memory only, and never logged; a server restart invalidates them and
-VS Code simply starts the flow again. Single-user like the manual OIDC mode:
-all tokens refer to the same process-wide Mealie session. The Authelia and
-Mealie prerequisites from the section above are unchanged.
+VS Code simply starts the flow again. The **client registry is persisted**
+(`MCP_OAUTH_CLIENT_STORE`, default `~/.mealie-mcp/oauth-clients.json`, mode
+0600) so the client_id stored by VS Code survives restarts. Single-user like
+the manual OIDC mode: all tokens refer to the same process-wide Mealie
+session. The Authelia and Mealie prerequisites from the section above are
+unchanged.
 
 ## Remote Access
 

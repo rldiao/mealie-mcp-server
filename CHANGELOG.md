@@ -26,6 +26,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   one-element list and read its first result. All lines are validated before
   sending the request. The MCP inventory is reduced from 70 to 61 tools.
 
+### Fixed
+
+- OAuth client registration now persists across server restarts
+  (`MCP_OAUTH_CLIENT_STORE`, default `~/.mealie-mcp/oauth-clients.json`,
+  file mode 0600). Previously the in-memory registry answered
+  "Client ID not found" after a restart while VS Code kept reusing its
+  stored client_id.
+
 ### Added
 
 - `MCP_OAUTH_ENABLED=true` adds the standard MCP authorization flow

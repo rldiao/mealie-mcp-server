@@ -22,6 +22,7 @@ ENV_NAMES = (
     "MCP_OAUTH_ISSUER",
     "MCP_OAUTH_ACCESS_TOKEN_TTL",
     "MCP_OAUTH_SCOPES",
+    "MCP_OAUTH_CLIENT_STORE",
 )
 
 
@@ -206,3 +207,10 @@ def test_oauth_rejects_invalid_enabled_flag(clean_env):
     clean_env.setenv("MCP_OAUTH_ENABLED", "yes")
     with pytest.raises(ValueError, match="MCP_OAUTH_ENABLED"):
         ServerConfig.from_environment()
+
+
+def test_oauth_client_store_env(clean_env):
+    _enable_oauth(clean_env)
+    clean_env.setenv("MCP_OAUTH_CLIENT_STORE", "/tmp/mealie-test-clients.json")
+    config = ServerConfig.from_environment()
+    assert config.mcp_oauth_client_store == "/tmp/mealie-test-clients.json"

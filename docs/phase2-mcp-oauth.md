@@ -35,6 +35,13 @@ auf `/mcp` → Refresh-Rotation → Revocation.
   Pending-Schutz), `src/server.py` (Config + Verdrahtung),
   `tests/test_oidc_server.py` (+7 Config-Tests), README, `.env.template`,
   CHANGELOG.
+- **Nachtrag nach Praxistest:** Die Client-Registry ist jetzt **persistent**
+  (`MCP_OAUTH_CLIENT_STORE`, Default `~/.mealie-mcp/oauth-clients.json`,
+  Modus 0600, atomares Schreiben). Grund: VS Code speichert die client_id
+  und verwendet sie nach einem Server-Neustart weiter; die bisherige
+  In-memory-Registry antwortete dann „Client ID not found“. Tokens/Codes
+  bleiben in-memory (401 → VS Code autorisiert neu, mit gültiger client_id).
+  Beim Deployment in Docker den Store-Pfad auf ein Volume legen.
 
 ## Ziel
 

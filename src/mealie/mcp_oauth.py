@@ -19,11 +19,14 @@ invalidates them and VS Code simply starts the flow again. Secrets are never
 logged.
 """
 
+import json
 import logging
+import os
 import secrets
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from mcp.server.auth.provider import (
@@ -93,6 +96,7 @@ class MealieOAuthProvider:
         access_token_ttl: int = 3600,
         authorization_code_ttl: int = 120,
         refresh_token_ttl: Optional[int] = 30 * 24 * 3600,
+        client_store_path: Optional[str] = None,
     ):
         if access_token_ttl <= 0 or authorization_code_ttl <= 0:
             raise ValueError("Token TTLs must be positive")
@@ -100,8 +104,12 @@ class MealieOAuthProvider:
         self._access_token_ttl = access_token_ttl
         self._authorization_code_ttl = authorization_code_ttl
         self._refresh_token_ttl = refresh_token_ttl
+        self._client_store_path = client_store_path
         self._lock = threading.Lock()
-        self._clients: dict[str, OAuthClientInformationFull] = {}
+        # Clients persist across restarts: MCP clients such as VS Code store
+        # the client_id and reuse it, so an in-memory-only registry would
+        # answer "Client ID not found" after every restart.
+        self._clients: dict[str, OAuthClientInformationFull] = self._load_clients()
         self._codes: dict[str, AuthorizationCode] = {}
         self._pending: dict[str, _PendingGrant] = {}
         self._active_pending_code: Optional[str] = None
@@ -123,6 +131,50 @@ class MealieOAuthProvider:
             raise TokenError("invalid_request", "client_id is required")
         with self._lock:
             self._clients[client_info.client_id] = client_info
+            self._save_clients_locked()
+
+    def _load_clients(self) -> dict[str, OAuthClientInformationFull]:
+        clients: dict[str, OAuthClientInformationFull] = {}
+        if not self._client_store_path:
+            return clients
+        path = Path(self._client_store_path)
+        if not path.exists():
+            return clients
+        try:
+            entries = json.loads(path.read_text())
+            for entry in entries:
+                info = OAuthClientInformationFull.model_validate(entry)
+                if info.client_id:
+                    clients[info.client_id] = info
+        except (OSError, ValueError) as error:
+            logger.error(
+                {
+                    "operation": "Loading OAuth client store",
+                    "error_type": type(error).__name__,
+                }
+            )
+        return clients
+
+    def _save_clients_locked(self) -> None:
+        """Persist the client registry atomically. Lock held."""
+        if not self._client_store_path:
+            return
+        path = Path(self._client_store_path)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = [c.model_dump(mode="json") for c in self._clients.values()]
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(data))
+            tmp.replace(path)
+            # The store can contain client secrets; keep it user-only.
+            os.chmod(path, 0o600)
+        except OSError as error:
+            logger.error(
+                {
+                    "operation": "Saving OAuth client store",
+                    "error_type": type(error).__name__,
+                }
+            )
 
     # -- authorization --------------------------------------------------------
 

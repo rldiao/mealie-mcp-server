@@ -46,6 +46,7 @@ class ServerConfig:
     mcp_oauth_issuer: Optional[str] = None
     mcp_oauth_access_token_ttl: int = 3600
     mcp_oauth_scopes: str = "mcp"
+    mcp_oauth_client_store: Optional[str] = None
 
     @classmethod
     def from_environment(cls) -> "ServerConfig":
@@ -141,6 +142,7 @@ class ServerConfig:
             mcp_oauth_issuer=mcp_oauth_issuer,
             mcp_oauth_access_token_ttl=mcp_oauth_access_token_ttl,
             mcp_oauth_scopes=os.getenv("MCP_OAUTH_SCOPES", "mcp"),
+            mcp_oauth_client_store=os.getenv("MCP_OAUTH_CLIENT_STORE") or None,
         )
 
 
@@ -293,7 +295,12 @@ class _MealieServer(FastMCP):
             else self.settings.sse_path
         )
         provider = MealieOAuthProvider(
-            auth, access_token_ttl=config.mcp_oauth_access_token_ttl
+            auth,
+            access_token_ttl=config.mcp_oauth_access_token_ttl,
+            # Persist the client registry so restarts do not invalidate the
+            # client_id that MCP clients such as VS Code have stored.
+            client_store_path=config.mcp_oauth_client_store
+            or os.path.join(os.path.expanduser("~"), ".mealie-mcp", "oauth-clients.json"),
         )
         self.settings.auth = AuthSettings(
             issuer_url=issuer,
