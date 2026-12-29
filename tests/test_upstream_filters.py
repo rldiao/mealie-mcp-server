@@ -5,6 +5,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from mealie import MealieFetcher
+from mealie.auth import StaticKeyAuth
 
 
 @contextmanager
@@ -24,7 +25,7 @@ def real_backend(handler=None):
         base_url="http://mealie.invalid", transport=httpx.MockTransport(respond)
     )
     with patch("mealie.client.httpx.Client", return_value=client):
-        backend = MealieFetcher("http://mealie.invalid", "synthetic-test-only")
+        backend = MealieFetcher("http://mealie.invalid", StaticKeyAuth("synthetic-test-only"))
     try:
         yield backend, requests
     finally:

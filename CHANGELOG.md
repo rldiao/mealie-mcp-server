@@ -26,8 +26,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   one-element list and read its first result. All lines are validated before
   sending the request. The MCP inventory is reduced from 70 to 61 tools.
 
+### Fixed
+
+- OAuth client registration now persists across server restarts
+  (`MCP_OAUTH_CLIENT_STORE`, default `~/.mealie-mcp/oauth-clients.json`,
+  file mode 0600). Previously the in-memory registry answered
+  "Client ID not found" after a restart while VS Code kept reusing its
+  stored client_id.
+
 ### Added
 
+- `MCP_OAUTH_ENABLED=true` adds the standard MCP authorization flow
+  (phase 2): the server acts as OAuth authorization server and resource
+  server, so VS Code runs the browser login itself — 401 +
+  `WWW-Authenticate`, protected-resource and authorization-server metadata,
+  dynamic client registration, authorization code + PKCE, refresh-token
+  rotation, and revocation. User login is delegated to Authelia through the
+  phase-1 OIDC flow; `mealie_login`/`mealie_auth_status` are not registered
+  in this mode. Requires `MEALIE_AUTH_MODE=oidc`, an HTTP transport, and
+  `MCP_OAUTH_ISSUER`. Tokens are opaque and in-memory; single-user like
+  phase 1. See `docs/phase2-mcp-oauth.md`.
+- `MEALIE_AUTH_MODE=oidc` enables interactive OIDC login (authorization code +
+  PKCE) instead of a static `MEALIE_API_KEY`. The server reads the authorization
+  endpoint, client ID, and scope from Mealie's `/api/auth/oauth/native/config`
+  and exchanges the code at `/api/auth/oauth/native/token` (requires Mealie
+  v3.29.0+). stdio opens the system browser automatically; streamable-http adds
+  the `mealie_login` and `mealie_auth_status` tools and disables
+  `stateless_http` so the in-memory session token survives between requests.
+  Tokens are refreshed via `/api/auth/refresh` on 401 (POST, with GET fallback
+  for older Mealie versions) and are never logged. One login per process;
+  per-user tokens for multi-user HTTP deployments are not supported yet.
 - Instruction steps accept `durationSeconds`, Mealie's per-step timer (added in
   Mealie 3.30). `create_recipe` and `update_recipe` forward it, and recipe reads
   include it. Previously a step timer was dropped whenever `update_recipe`

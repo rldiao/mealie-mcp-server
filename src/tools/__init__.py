@@ -1,4 +1,5 @@
 from .ai_import_tools import register_ai_import_tools
+from .auth_tools import register_auth_tools
 from .categories_tools import register_categories_tools
 from .foods_tools import register_foods_tools
 from .mealplan_tools import register_mealplan_tools
@@ -27,6 +28,7 @@ def register_all_tools(mcp, mealie, *, enable_ai_import: bool = False):
 
 __all__ = [
     "register_ai_import_tools",
+    "register_auth_tools",
     "register_all_tools",
     "register_recipe_tools",
     "register_categories_tools",

@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+from mealie.auth import StaticKeyAuth
 from mealie.client import MealieApiError, MealieClient
 
 
@@ -42,12 +43,11 @@ def make_client(monkeypatch, request):
 
 def test_initialization_sets_authentication_and_timeout(make_client):
     _, factory, requests = make_client()
-    client = MealieClient("https://private-host.invalid", "synthetic-key")
-    assert factory.call_args.kwargs["headers"] == {
-        "Authorization": "Bearer synthetic-key"
-    }
+    client = MealieClient("https://private-host.invalid", StaticKeyAuth("synthetic-key"))
+    assert "headers" not in factory.call_args.kwargs
     assert factory.call_args.kwargs["timeout"] == 30.0
     assert requests[0].url.path == "/api/app/about"
+    assert requests[0].headers["Authorization"] == "Bearer synthetic-key"
     client.close()
 
 
@@ -60,7 +60,7 @@ def test_http_errors_never_log_content_or_include_it_in_message(make_client, cap
     )
     make_client(response=response)
     with caplog.at_level(logging.DEBUG):
-        client = MealieClient("https://private-host.invalid", "synthetic-key")
+        client = MealieClient("https://private-host.invalid", StaticKeyAuth("synthetic-key"))
         with pytest.raises(MealieApiError) as caught:
             client._handle_request(
                 "POST",
@@ -87,7 +87,7 @@ def test_http_errors_never_log_content_or_include_it_in_message(make_client, cap
 )
 def test_all_timeouts_are_normalized(make_client, caplog, error_type):
     make_client(failure=error_type("private-transport-message"))
-    client = MealieClient("https://private-host.invalid", "synthetic-key")
+    client = MealieClient("https://private-host.invalid", StaticKeyAuth("synthetic-key"))
     with pytest.raises(TimeoutError, match="Mealie API request timed out") as caught:
         client._handle_request("GET", "/api/private-path")
     assert caught.value.__suppress_context__
@@ -98,7 +98,7 @@ def test_all_timeouts_are_normalized(make_client, caplog, error_type):
 @pytest.mark.parametrize("error_type", [httpx.ConnectError, httpx.RemoteProtocolError])
 def test_request_failures_are_normalized(make_client, caplog, error_type):
     make_client(failure=error_type("private-transport-message"))
-    client = MealieClient("https://private-host.invalid", "synthetic-key")
+    client = MealieClient("https://private-host.invalid", StaticKeyAuth("synthetic-key"))
     with pytest.raises(ConnectionError, match="Could not communicate"):
         client._handle_request("GET", "/api/private-path")
     assert "private-transport-message" not in caplog.text
@@ -116,7 +116,7 @@ def test_request_failures_are_normalized(make_client, caplog, error_type):
 def test_failed_health_checks_close_client(make_client, caplog, failure, expected):
     http_client, _, _ = make_client(health_failure=failure)
     with pytest.raises(expected):
-        MealieClient("https://private-host.invalid", "synthetic-key")
+        MealieClient("https://private-host.invalid", StaticKeyAuth("synthetic-key"))
     assert http_client.is_closed
     assert "private-health-failure" not in caplog.text
     assert "private-host" not in caplog.text
@@ -127,7 +127,7 @@ def test_failed_health_checks_close_client(make_client, caplog, failure, expecte
 )
 def test_empty_delete_responses_remain_successful(make_client, status, content):
     make_client(response=httpx.Response(status, content=content))
-    client = MealieClient("https://private-host.invalid", "synthetic-key")
+    client = MealieClient("https://private-host.invalid", StaticKeyAuth("synthetic-key"))
     assert client._handle_request("DELETE", "/api/items/1") == {
         "success": True, "message": "Operation completed successfully"
     }
@@ -136,13 +136,13 @@ def test_empty_delete_responses_remain_successful(make_client, status, content):
 @pytest.mark.parametrize("payload", [{"items": []}, ["one"], "slug", True, 3])
 def test_successful_json_is_preserved(make_client, payload):
     make_client(response=httpx.Response(200, json=payload))
-    client = MealieClient("https://private-host.invalid", "synthetic-key")
+    client = MealieClient("https://private-host.invalid", StaticKeyAuth("synthetic-key"))
     assert client._handle_request("GET", "/api/items") == payload
 
 
 def test_json_and_multipart_headers_are_safe(make_client):
     _, _, requests = make_client()
-    client = MealieClient("https://private-host.invalid", "synthetic-key")
+    client = MealieClient("https://private-host.invalid", StaticKeyAuth("synthetic-key"))
     headers = {"X-Test": "value"}
     client._handle_request("POST", "/api/items", json={"value": 1}, headers=headers)
     assert headers == {"X-Test": "value"}
@@ -154,7 +154,7 @@ def test_json_and_multipart_headers_are_safe(make_client):
 def test_unexpected_failures_propagate_without_logging_content(make_client, caplog):
     failure = RuntimeError("private-programming-failure")
     make_client(failure=failure)
-    client = MealieClient("https://private-host.invalid", "synthetic-key")
+    client = MealieClient("https://private-host.invalid", StaticKeyAuth("synthetic-key"))
     with pytest.raises(RuntimeError) as caught:
         client._handle_request("GET", "/api/items")
     assert caught.value is failure
@@ -170,7 +170,7 @@ def test_ai_import_wire_encoding_and_timeout(make_client, monkeypatch, with_imag
 
     http_client, _, requests = make_client(response=httpx.Response(201, json="recipe"))
     http_client.timeout = httpx.Timeout(30.0)
-    client = MealieFetcher("https://private-host.invalid", "synthetic-key")
+    client = MealieFetcher("https://private-host.invalid", StaticKeyAuth("synthetic-key"))
     monkeypatch.setattr(client, "get_current_group", lambda: {
         "aiProviderSettings": {
             "aiEnabled": True, "imageProviderEnabled": True, "audioProviderEnabled": False

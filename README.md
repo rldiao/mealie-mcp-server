@@ -96,12 +96,96 @@ your instance details. Never commit your API key.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `MEALIE_BASE_URL` | Required | Mealie base URL, including protocol and port if needed |
-| `MEALIE_API_KEY` | Required | API key from your Mealie account settings |
+| `MEALIE_API_KEY` | Required unless `MEALIE_AUTH_MODE=oidc` | API key from your Mealie account settings |
+| `MEALIE_AUTH_MODE` | `api_key` | `api_key` (static token) or `oidc` (interactive browser login) |
+| `MEALIE_OIDC_REDIRECT_URI` | `http://127.0.0.1:<port>/auth/callback` | OAuth redirect URI; set to the externally reachable callback URL in containers |
+| `MEALIE_OIDC_CALLBACK_HOST` | `127.0.0.1` | Bind address of the login callback listener; use `0.0.0.0` in containers |
+| `MEALIE_OIDC_CALLBACK_PORT` | `0` (ephemeral) | Callback listener port, from 0 to 65535 |
+| `MEALIE_OIDC_LOGIN_TIMEOUT` | `300` | Seconds to wait for the browser login |
+| `MEALIE_OIDC_AUTHORIZATION_ENDPOINT` | from Mealie | Override the authorization endpoint from `/api/auth/oauth/native/config` |
+| `MEALIE_OIDC_CLIENT_ID` | from Mealie | Override the client ID from `/api/auth/oauth/native/config` |
+| `MEALIE_OIDC_SCOPE` | from Mealie | Override the scope from `/api/auth/oauth/native/config` |
+| `MCP_OAUTH_ENABLED` | `false` | `true` enables MCP-OAuth (automatic browser login in VS Code); requires `MEALIE_AUTH_MODE=oidc` and an HTTP transport |
+| `MCP_OAUTH_ISSUER` | Required when enabled | Public base URL of this server (HTTPS in production); used for OAuth discovery metadata |
+| `MCP_OAUTH_ACCESS_TOKEN_TTL` | `3600` | Access token lifetime in seconds |
+| `MCP_OAUTH_SCOPES` | `mcp` | Space-separated scopes offered during client registration |
+| `MCP_OAUTH_CLIENT_STORE` | `~/.mealie-mcp/oauth-clients.json` | File for the persistent client registry, so restarts do not invalidate the client_id stored by VS Code; on Docker point it at a volume |
 | `MEALIE_ENABLE_AI_IMPORT` | `false` | Opt in to AI recipe import; accepts `true`/`false` (case-insensitive) |
 | `MCP_TRANSPORT` | `stdio` | `stdio`, `streamable-http`, or legacy `sse` |
 | `MCP_HOST` | `127.0.0.1` | HTTP bind address; use `0.0.0.0` in containers |
 | `MCP_PORT` | `8765` | HTTP port, from 1 to 65535 |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` |
+
+### OIDC session login
+
+Instead of a static API key, `MEALIE_AUTH_MODE=oidc` signs you in through your
+identity provider in a browser and exchanges the authorization code for a
+Mealie-issued session token (authorization code + PKCE). Prerequisites:
+
+- Mealie **v3.29.0 or newer** with OIDC configured. The server reads the
+  authorization endpoint, client ID, and scope from Mealie's
+  `GET /api/auth/oauth/native/config` endpoint and exchanges the code at
+  `POST /api/auth/oauth/native/token`. **No Mealie-side change is needed**:
+  the exchange reuses the same confidential OIDC client and
+  `OIDC_CLIENT_SECRET` as the web login, so `OIDC_NATIVE_CONFIDENTIAL` stays
+  at its default `true`. Only use `OIDC_NATIVE_CONFIDENTIAL=false` together
+  with a separate `OIDC_NATIVE_CLIENT_ID` when you have a dedicated public
+  client registration (e.g. Google/Microsoft).
+- At your identity provider, the MCP server's redirect URI must be registered
+  on the **same OIDC client** Mealie uses (the `client_id` returned by
+  native/config); Mealie's own callback URI stays unchanged. Providers match
+  redirect URIs exactly, so use a fixed port
+  (`MEALIE_OIDC_CALLBACK_PORT=8766` plus matching `MEALIE_OIDC_REDIRECT_URI`)
+  instead of an ephemeral one. Example for Authelia (`configuration.yml`):
+  add `http://127.0.0.1:8766/auth/callback` to the `redirect_uris` list of
+  the `mealie` client under `identity_providers.oidc.clients`, and make sure
+  its `scopes` include what native/config returns (e.g.
+  `openid email profile groups`).
+
+How it runs:
+
+- **stdio (local):** the server opens your system browser automatically and
+  waits (default 300 s) for the login before starting. No API key needed.
+- **streamable-http / Docker:** the server cannot open a browser on your
+  machine. Two additional tools appear: `mealie_login` returns an
+  `authorize_url` for you to open, and `mealie_auth_status` reports
+  `not_started`/`pending`/`authenticated`/`error`/`expired` so you can poll
+  until the login completes. Other tools fail with a login hint until then.
+  Set `MEALIE_OIDC_CALLBACK_HOST=0.0.0.0`, publish the callback port, and set
+  `MEALIE_OIDC_REDIRECT_URI` to the URL your provider can reach (most providers
+  require HTTPS except for loopback, so put a reverse proxy in front).
+  `stateless_http` is switched off automatically in this mode so the session
+  token survives between requests.
+
+The session token is held in memory only, refreshed via `/api/auth/refresh`
+when a request returns 401, and never logged. One login per server process;
+per-user tokens for multi-user HTTP deployments are not supported yet.
+
+### MCP-OAuth (automatic browser login in VS Code)
+
+With `MCP_OAUTH_ENABLED=true` (plus `MEALIE_AUTH_MODE=oidc`, an HTTP transport,
+and `MCP_OAUTH_ISSUER` set to the server's public URL), the server speaks the
+standard MCP authorization flow instead of the manual login tools:
+
+1. VS Code calls the MCP endpoint without a token and receives
+   `401` + `WWW-Authenticate` pointing to the protected-resource metadata.
+2. VS Code discovers this server as authorization server, registers itself
+   (dynamic client registration), and opens the system browser itself.
+3. The server redirects the browser to Authelia; after login it exchanges the
+   code at Mealie and redirects back to VS Code with an authorization code.
+4. VS Code exchanges that code (PKCE) for an access/refresh token and calls
+   the MCP endpoint with `Authorization: Bearer …`. Expired tokens are
+   refreshed by VS Code automatically.
+
+No agent tool call is needed for authentication; `mealie_login` and
+`mealie_auth_status` are not registered in this mode. Tokens are opaque,
+held in memory only, and never logged; a server restart invalidates them and
+VS Code simply starts the flow again. The **client registry is persisted**
+(`MCP_OAUTH_CLIENT_STORE`, default `~/.mealie-mcp/oauth-clients.json`, mode
+0600) so the client_id stored by VS Code survives restarts. Single-user like
+the manual OIDC mode: all tokens refer to the same process-wide Mealie
+session. The Authelia and Mealie prerequisites from the section above are
+unchanged.
 
 ## Remote Access
 

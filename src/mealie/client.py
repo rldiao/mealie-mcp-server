@@ -5,6 +5,8 @@ from typing import Any, Dict
 
 import httpx
 
+from .auth import AuthProvider, AuthRequiredError
+
 logger = logging.getLogger("mealie-mcp")
 
 
@@ -27,25 +29,32 @@ class MealieApiError(Exception):
 
 class MealieClient:
 
-    def __init__(self, base_url: str, api_key: str):
+    def __init__(self, base_url: str, auth: AuthProvider):
         if not base_url:
             raise ValueError("Base URL cannot be empty")
-        if not api_key:
-            raise ValueError("API key cannot be empty")
+        if auth is None:
+            raise ValueError("Auth provider cannot be empty")
+        self._auth = auth
 
         # Third-party debug/info logs include request URLs and connection details.
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("httpcore").setLevel(logging.WARNING)
         logger.debug({"operation": "Initializing Mealie client"})
-        self._client = httpx.Client(
-            base_url=base_url,
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=30.0,
-        )
+        # Credentials are applied per request, never stored on the client, so a
+        # provider can rotate tokens between requests.
+        self._client = httpx.Client(base_url=base_url, timeout=30.0)
         try:
-            response = self._client.get("/api/app/about")
+            headers = self._auth_headers()
+        except AuthRequiredError:
+            # OIDC login still pending (streamable-http mode): defer the health
+            # check until the login completes. Static keys never take this path,
+            # so startup still fails on unsuccessful health checks there.
+            logger.info({"operation": "Deferring Mealie health check until login"})
+            return
+        try:
+            response = self._client.get("/api/app/about", headers=headers)
             response.raise_for_status()
-            identity = self._client.get("/api/users/self")
+            identity = self._client.get("/api/users/self", headers=headers)
             identity.raise_for_status()
             user = identity.json()
             if not isinstance(user, dict) or type(user.get("admin")) is not bool:
@@ -65,6 +74,11 @@ class MealieClient:
                 raise ConnectionError("Could not connect to the Mealie API") from None
             raise
         logger.info({"operation": "Connected to Mealie API"})
+
+    def _auth_headers(self) -> httpx.Headers:
+        headers = httpx.Headers()
+        self._auth.apply_headers(headers)
+        return headers
 
     @staticmethod
     def _log_failure(operation: str, error: BaseException) -> None:
@@ -86,12 +100,20 @@ class MealieClient:
         try:
             logger.debug({"operation": "Making Mealie API request"})
             # Leave multipart boundaries to httpx and do not mutate caller headers.
+            headers = httpx.Headers(kwargs.get("headers"))
+            self._auth.apply_headers(headers)
             if "json" in kwargs and "files" not in kwargs:
-                headers = httpx.Headers(kwargs.get("headers"))
                 headers["Content-Type"] = "application/json"
-                kwargs["headers"] = headers
+            kwargs["headers"] = headers
 
             response = self._client.request(method, url, **kwargs)
+            if response.status_code == 401 and self._auth.handle_unauthorized():
+                # Credentials were renewed; rebuild headers so the single retry
+                # carries the new token.
+                headers = httpx.Headers(kwargs["headers"])
+                self._auth.apply_headers(headers)
+                kwargs["headers"] = headers
+                response = self._client.request(method, url, **kwargs)
             response.raise_for_status()  # Raise an exception for 4XX/5XX responses
 
             logger.debug(
