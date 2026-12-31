@@ -126,6 +126,16 @@ enforces authentication and HTTPS.
 
 The [Dockerfile](Dockerfile) runs the server as a persistent container.
 
+### Prebuilt image
+
+CI publishes `ghcr.io/rldiao/mealie-mcp-server:latest` from `main`. Use it
+directly, or comment out `build: .` and uncomment the `image:` line in the
+Compose example below:
+
+```bash
+docker pull ghcr.io/rldiao/mealie-mcp-server:latest
+```
+
 ### Build
 
 ```bash
@@ -160,6 +170,7 @@ Compose `.env` file.
 services:
   mealie-mcp:
     build: .
+    # image: ghcr.io/rldiao/mealie-mcp-server:latest
     container_name: mealie-mcp
     restart: unless-stopped
     environment:
