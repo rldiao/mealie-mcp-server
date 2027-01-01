@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from mealie.client import MealieApiError, MealieClient
+from mealie.client import MealieApiError, MealieClient, check_mealie_health
 
 
 @pytest.fixture
@@ -120,6 +120,41 @@ def test_failed_health_checks_close_client(make_client, caplog, failure, expecte
     assert http_client.is_closed
     assert "private-health-failure" not in caplog.text
     assert "private-host" not in caplog.text
+
+
+def test_unauthenticated_healthcheck_uses_about_and_closes(make_client):
+    http_client, factory, requests = make_client()
+    check_mealie_health("https://private-host.invalid")
+    assert requests[0].url.path == "/api/app/about"
+    assert "authorization" not in requests[0].headers
+    assert "headers" not in factory.call_args.kwargs
+    assert factory.call_args.kwargs["timeout"] == 30.0
+    assert http_client.is_closed
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (503, httpx.HTTPStatusError),
+        (httpx.ConnectTimeout("private-health-failure"), TimeoutError),
+        (httpx.ConnectError("private-health-failure"), ConnectionError),
+        (RuntimeError("private-health-failure"), RuntimeError),
+    ],
+)
+def test_unauthenticated_healthcheck_failures_close_client(
+    make_client, caplog, failure, expected
+):
+    http_client, _, _ = make_client(health_failure=failure)
+    with pytest.raises(expected):
+        check_mealie_health("https://private-host.invalid")
+    assert http_client.is_closed
+    assert "private-health-failure" not in caplog.text
+    assert "private-host" not in caplog.text
+
+
+def test_unauthenticated_healthcheck_requires_base_url():
+    with pytest.raises(ValueError, match="Base URL"):
+        check_mealie_health("")
 
 
 @pytest.mark.parametrize(

@@ -28,6 +28,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Per-request Mealie API keys for HTTP transports via `MEALIE_API_KEY_HEADER`
+  (for example `Authorization` or `X-Mealie-API-Key`). This enables multiuser
+  deployments where each MCP client supplies its own API key as a raw value or
+  Bearer token, while still supporting the shared `MEALIE_API_KEY` for stdio and
+  single-user HTTP setups. Header-authenticated clients are cached per key for
+  the server lifespan and closed on shutdown; missing headers produce a clear
+  tool error, and startup checks Mealie reachability via the public
+  `/api/app/about` endpoint before validating each key on first use.
 - Instruction steps accept `durationSeconds`, Mealie's per-step timer (added in
   Mealie 3.30). `create_recipe` and `update_recipe` forward it, and recipe reads
   include it. Previously a step timer was dropped whenever `update_recipe`
